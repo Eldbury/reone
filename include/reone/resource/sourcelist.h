@@ -22,6 +22,7 @@
 #include "reone/system/exception/validation.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -98,6 +99,34 @@ struct ResourceSourceRef {
 /// A source in words: what it reads from, the bucket that placed it and the
 /// owner that retires it.
 std::string describe(const ResourceSourceRef &source);
+
+/// A number no other source list in the process has: which list is which.
+inline std::uint64_t nextResourceCatalogue() {
+    static std::atomic<std::uint64_t> next {0};
+    return ++next;
+}
+
+/**
+ * What every lookup through a list rests on, besides the id asked for: which
+ * list it is, the mounts it can see in lookup order, and the state of the
+ * replacements above them. While this stays equal, every lookup through that
+ * list past the same owners is answered as before.
+ */
+struct ResourceViewIdentity {
+    std::uint64_t catalogue {0};
+    std::vector<ResourceMountToken> mounts;
+    std::uint64_t replacements {0};
+
+    bool operator==(const ResourceViewIdentity &other) const {
+        return catalogue == other.catalogue &&
+               mounts == other.mounts &&
+               replacements == other.replacements;
+    }
+
+    bool operator!=(const ResourceViewIdentity &other) const {
+        return !(*this == other);
+    }
+};
 
 /**
  * How a source list orders what it holds.
@@ -266,8 +295,13 @@ public:
 
     /**
      * A list of its own with the entries of every owner but the excluded
-     * ones, in this list's order and with its tokens. Mounting into the copy
-     * or retiring from it leaves this list as it is.
+     * ones, in this list's order. Mounting into the copy or retiring from it
+     * leaves this list as it is.
+     *
+     * The entries copied keep their tokens, since they are the same mounts.
+     * What the copy mounts itself takes tokens from a range of the copy's
+     * own, above every token it was given, so no token of the copy's can be
+     * one this list goes on to issue.
      */
     ResourceSourceList detached(const std::set<ResourceOwner> &excludedOwners) const {
         ResourceSourceList copy;
@@ -276,9 +310,23 @@ public:
                 copy._entries.push_back(entry);
             }
         }
-        copy._nextSequence = _nextSequence;
+        copy._nextSequence = copy._catalogue << kDetachedTokenShift;
         copy._generation = _generation;
         return copy;
+    }
+
+    /// Which list this is. A detached copy is a list of its own.
+    std::uint64_t catalogue() const { return _catalogue; }
+
+    /// The tokens of the mounts of every owner but the excluded ones, in lookup order.
+    std::vector<ResourceMountToken> mounts(const std::set<ResourceOwner> &excludedOwners) const {
+        std::vector<ResourceMountToken> tokens;
+        for (const auto &entry : _entries) {
+            if (excludedOwners.count(entry.owner) == 0) {
+                tokens.push_back(entry.sequence);
+            }
+        }
+        return tokens;
     }
 
     /// Every source that holds the resource, in lookup order. The first is the
@@ -314,7 +362,11 @@ public:
     std::size_t size() const { return _entries.size(); }
 
 private:
+    // A list that is not a copy counts its tokens from zero, far below this.
+    static constexpr int kDetachedTokenShift = 40;
+
     Entries _entries;
+    std::uint64_t _catalogue {nextResourceCatalogue()};
     ResourceMountToken _nextSequence {0};
     std::uint64_t _generation {0};
 

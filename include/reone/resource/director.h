@@ -48,9 +48,55 @@ class PreparedModuleLoadTestFactory;
  * to validate and later construct the destination. Runtime objects, Party and
  * scene state are intentionally not duplicated here.
  */
+/**
+ * What a module was prepared against.
+ *
+ * The view is the game's source list as it stood, past the outgoing module's
+ * sources, when the list preparation read from was detached from it. The
+ * saved state is the one preparation was given.
+ */
+struct ModulePreparationIdentity {
+    /**
+     * The capture this came from. Every capture has a number of its own, so
+     * whoever asked can tell its results apart; several may be outstanding
+     * for one game at once, and none of them cancels another.
+     */
+    std::uint64_t request {0};
+    ResourceViewIdentity view;
+    std::shared_ptr<const SaveWorkingState> workingState;
+};
+
+/** One resource preparation asked its list for, and the source that answered; none where nothing did. */
+struct ModulePreparationLookup {
+    ResourceId id;
+    std::optional<ResourceSourceRef> source;
+};
+
+/** One saved form of the module that preparation looked for in the saved state. */
+struct ModulePreparationSavedForm {
+    ResourceId id;
+    bool present {false};
+};
+
+/**
+ * What a module's preparation rested on, item by item: enough to tell later
+ * which change would have altered it.
+ */
+struct ModulePreparationProvenance {
+    /** In the order they were asked for. */
+    std::vector<ModulePreparationLookup> lookups;
+    /** The module's saved forms, found in the saved state or not. */
+    std::vector<ModulePreparationSavedForm> savedForms;
+    /** Every source the plan named, mounted or passed over. */
+    std::vector<ModuleMountOutcome> sources;
+};
+
 class PreparedModuleLoad {
 public:
     const std::string &moduleName() const { return _moduleName; }
+    /** What this was prepared against; none for a plan that was never inspected. */
+    const std::optional<ModulePreparationIdentity> &identity() const { return _identity; }
+    const ModulePreparationProvenance &provenance() const { return _provenance; }
     const std::shared_ptr<Gff> &moduleIfo() const { return _moduleIfo; }
     const std::shared_ptr<Gff> &areaAre() const { return _areaAre; }
     const std::shared_ptr<Gff> &areaGit() const { return _areaGit; }
@@ -91,6 +137,8 @@ private:
     std::shared_ptr<Gff> _areaAre;
     std::shared_ptr<Gff> _areaGit;
     bool _structurallyValidated {false};
+    std::optional<ModulePreparationIdentity> _identity;
+    ModulePreparationProvenance _provenance;
 };
 
 /**
@@ -139,6 +187,10 @@ struct ModulePreparationInput {
     std::shared_ptr<const TwoDA> moduleSaveTable;
     /** The mounted sources without the outgoing module's; none when only a plan is wanted. */
     std::unique_ptr<IResources> resources;
+    /** What the game's list rested on when resources was detached from it. */
+    ResourceViewIdentity view;
+    /** This capture's number; no other capture in the process has it. */
+    std::uint64_t request {0};
 };
 
 class IResourceDirector {
@@ -186,6 +238,20 @@ public:
     /** Publish a previously prepared module mount. */
     virtual void commitModuleLoad(
         std::unique_ptr<PreparedModuleLoad> candidate) = 0;
+
+    /**
+     * Whether preparing the candidate now, for a game entering its module
+     * with the given saved state, could give a different result: the sources
+     * or replacements have changed, or the saved state holds different saved
+     * forms of that module from the state it was prepared with.
+     *
+     * Asked once the state the game will enter with is settled and before the
+     * commit, so a stale candidate is prepared again while the module being
+     * left is still whole.
+     */
+    virtual bool isPreparationStale(
+        const PreparedModuleLoad &candidate,
+        const std::shared_ptr<const SaveWorkingState> &enteringWith) const = 0;
     virtual std::optional<Resource> findSaveMetadata(const ResourceId &id) = 0;
     virtual std::optional<Resource> findSaveWorking(const ResourceId &id) = 0;
     virtual std::unordered_set<ResourceId> saveWorkingResourceIds() const = 0;
@@ -250,6 +316,16 @@ public:
      */
     static std::unique_ptr<PreparedModuleLoad> prepareModuleLoad(
         ModulePreparationInput input);
+    /**
+     * Whether the game's sources or replacements have changed since the
+     * candidate was prepared, or it was prepared for another list, so that
+     * preparing it now could give a different result. The saved state is not
+     * part of this question: the commit asks it, and has no state to compare.
+     */
+    bool isPreparationStale(const PreparedModuleLoad &candidate) const;
+    bool isPreparationStale(
+        const PreparedModuleLoad &candidate,
+        const std::shared_ptr<const SaveWorkingState> &enteringWith) const override;
 
     std::optional<Resource> findSaveMetadata(const ResourceId &id) override;
     std::optional<Resource> findSaveWorking(const ResourceId &id) override;

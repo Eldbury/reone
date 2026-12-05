@@ -2361,9 +2361,15 @@ bool Game::loadPreparedModule(
         // not the previously committed visit, and a module that discards its
         // own saved state on entry is built afresh. Other destinations are
         // unaffected because the candidate changed only the source archive
-        // and the discarded group.
+        // and the discarded group. The director is asked all the same, now
+        // that the state the game enters with is settled: a destination
+        // prepared from anything else is prepared again here, with the exit
+        // script already run and the module being left still whole.
         if (boost::iequals(_module->name(), name) ||
-            modulesDiscardedOnEntering(name).count(boost::to_lower_copy(name)) > 0) {
+            modulesDiscardedOnEntering(name).count(boost::to_lower_copy(name)) > 0 ||
+            (prepared.resources &&
+             _services.resource.director.isPreparationStale(
+                 *prepared.resources, sourceWorkingState))) {
             try {
                 prepared = prepareDestinationModule(
                     name, initialSaveRestore, sourceWorkingState);
