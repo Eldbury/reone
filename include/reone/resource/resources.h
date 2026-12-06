@@ -67,9 +67,39 @@ using ResourceContainerList = ResourceSourceList<ResourceContainerPair>;
  * a resource is only as current as that report: once locate answers an id
  * differently, a lookup would no longer read the bytes it was decoded from.
  */
+class IResources;
+
+/**
+ * What a reader of a list keeps in place of a pointer to it. The list is
+ * reached through it for as long as there is one, and found gone afterwards,
+ * so what was read through a list may outlive it and may be handed between
+ * threads.
+ *
+ * Only the thread that owns the list follows it to the list.
+ */
+struct ResourceListAnchor {
+    const IResources *list;
+};
+
 class IResources {
 public:
-    virtual ~IResources() = default;
+    IResources() :
+        _anchor(std::make_shared<ResourceListAnchor>(ResourceListAnchor {this})) {
+    }
+
+    virtual ~IResources() {
+        _anchor->list = nullptr;
+    }
+
+    /**
+     * The list a lookup through this one speaks for: this one, or for a
+     * detached list the one it was detached from. What is read through a
+     * detached list is good for the list it was taken from while that one
+     * would still answer the same way.
+     */
+    std::shared_ptr<const ResourceListAnchor> anchor() const {
+        return _speaksFor ? _speaksFor : std::shared_ptr<const ResourceListAnchor>(_anchor);
+    }
 
     virtual void clear() = 0;
 
@@ -163,6 +193,15 @@ public:
      * ranked as they were in the list they came from.
      */
     virtual void adopt(ResourceContainerPair mount) = 0;
+
+protected:
+    void speakFor(std::shared_ptr<const ResourceListAnchor> list) {
+        _speaksFor = std::move(list);
+    }
+
+private:
+    std::shared_ptr<ResourceListAnchor> _anchor;
+    std::shared_ptr<const ResourceListAnchor> _speaksFor;
 };
 
 class Resources : public IResources, boost::noncopyable {
