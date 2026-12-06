@@ -32,6 +32,8 @@
 #include "reone/game/game.h"
 #include "reone/game/gui/sounds.h"
 #include "reone/game/itemdescription.h"
+#include "reone/game/lightsaberassembly.h"
+#include "reone/game/lightsaberwork.h"
 #include "reone/game/object/creature.h"
 #include "reone/game/object/item.h"
 #include "reone/game/party.h"
@@ -52,6 +54,7 @@
 #include "reone/scene/graphs.h"
 #include "reone/scene/node/camera.h"
 #include "reone/scene/node/model.h"
+#include "reone/system/logutil.h"
 
 using namespace reone::audio;
 using namespace reone::graphics;
@@ -104,6 +107,35 @@ static constexpr int kConfirmChemicalBreakdownStrRef = 124116;
 
 /** TSL's crafting message boxes take the upgrade colours. */
 static const PopupColors kCraftingPopupColors {kTSLColorUpgradeBorder, kTSLColorNewHighlight};
+
+// A lightsaber whose construction record cannot be read is left exactly as it
+// is: neither upgraded, recoloured nor broken down, any of which could replace
+// or destroy the item and the record with it.
+static constexpr char kUnreadableConstructionMessage[] =
+    "This lightsaber cannot be modified at present: its construction data cannot be read.";
+
+static void tellUnreadableConstruction(Game &game) {
+    // {} is no icon, whether the icon is given as a texture or (#557) by name.
+    game.showMessagePopup(kUnreadableConstructionMessage, {}, {}, kCraftingPopupColors);
+}
+
+static bool refusedForUnreadableConstruction(const Item &item) {
+    if (!item.hasUnreadableLightsaberConstruction()) {
+        return false;
+    }
+    warn("Lightsaber " + item.tag() + " is left as it is: its construction record cannot be read (" +
+             item.unreadableLightsaberConstructionFault() + ")",
+         LogChannel::GUI);
+    return true;
+}
+
+static bool refusesUnreadableConstruction(Game &game, const Item &item) {
+    if (!refusedForUnreadableConstruction(item)) {
+        return false;
+    }
+    tellUnreadableConstruction(game);
+    return true;
+}
 
 // CraftingPanel
 
@@ -691,7 +723,7 @@ void CraftingPanel::finishCreate(int row) {
     // passes to the character as it is taken, unless the character possesses
     // it already. An item joining a stack is that stack kept by its
     // possessor; a counted item is not acquired.
-    auto made = _game.newItemClone(*creatable.item);
+    auto made = _game.newItemClone(*creatable.item, ItemCopy::AnotherItem);
     made->setStackSize(creatable.madeStack);
     const auto held = _game.party().sharedInventoryReceiver(character)->addItem(made);
     announceStoredFor(made, held, script::kObjectInvalid, *character);
@@ -701,6 +733,9 @@ void CraftingPanel::finishCreate(int row) {
 void CraftingPanel::breakDown(int row) {
     const auto item = _breakable[row].resolve();
     auto &strings = _services.resource.strings;
+    if (refusesUnreadableConstruction(_game, *item)) {
+        return;
+    }
     if (const auto refusal = breakdownRefusal(*item)) {
         _game.showMessagePopup(strings.getText(*refusal), nullptr, {}, kCraftingPopupColors);
         return;
@@ -1407,35 +1442,44 @@ void ItemUpgradePanel::onGUILoaded() {
     });
 }
 
-// The upcrystals.2da column naming each lightsaber item type's template of a
-// colour; other item types have none.
-static std::optional<std::string> crystalColumn(int itemType) {
-    switch (itemType) {
-    case Item::kDoubleLightsaberItemType:
-        return "DoubleMdlVar";
-    case Item::kShortLightsaberItemType:
-        return "ShortMdlVar";
-    case Item::kLightsaberItemType:
-        return "LongMdlVar";
-    default:
-        return std::nullopt;
-    }
-}
-
 // A row with a blank template, or a blank cell for the item type, lists no
-// colour.
+// colour. A lightsaber built from parts names its crystal; any other is the
+// colour its tag is.
 std::optional<int> ItemUpgradePanel::crystalRow(const Item &item) const {
-    const auto column = crystalColumn(item.itemType());
+    const auto column = colourTemplateColumn(item.itemType());
     if (!column) {
         return std::nullopt;
     }
+    const auto &construction = item.lightsaberConstruction();
     for (int row = 0; row < _crystalTable->getRowCount(); ++row) {
         const auto colour = _crystalTable->getString(row, *column);
-        if (!colour.empty() && boost::iequals(colour, item.tag()) && !_crystalTable->getString(row, "Template").empty()) {
+        const auto crystal = _crystalTable->getString(row, "Template");
+        if (colour.empty() || crystal.empty()) {
+            continue;
+        }
+        if (construction ? boost::iequals(crystal, construction->crystal) : boost::iequals(colour, item.tag())) {
             return row;
         }
     }
     return std::nullopt;
+}
+
+std::shared_ptr<Item> ItemUpgradePanel::colourTemplate(int row) const {
+    const auto column = colourTemplateColumn(_item->itemType());
+    if (!column) {
+        return nullptr;
+    }
+    auto colour = _game.newPresentationItem();
+    if (!colour->loadFromBlueprint(boost::to_lower_copy(_crystalTable->getString(row, *column)))) {
+        return nullptr;
+    }
+    return colour;
+}
+
+bool ItemUpgradePanel::knowsColourContribution() const {
+    const auto row = crystalRow(*_item);
+    const auto colour = row ? colourTemplate(*row) : nullptr;
+    return _item->knowsColourContribution(colour.get());
 }
 
 std::shared_ptr<Object> ItemUpgradePanel::partyInventory() const {
@@ -1452,7 +1496,7 @@ void ItemUpgradePanel::open(std::shared_ptr<Item> item,
     _onClose = std::move(onClose);
     // Back restores the item as it was, its plot flag and its stolen,
     // dropable and pickpocketable marks included, which a copy doesn't take.
-    _backup = _game.newItemClone(*_item);
+    _backup = _game.newItemClone(*_item, ItemCopy::SameItem);
     _backup->keepMarksOf(*_item);
     _taken.clear();
     _returned.clear();
@@ -1541,11 +1585,11 @@ void ItemUpgradePanel::linkSlotButtons() {
 
 // Armour is shown in the model of its look; any other item in its own
 // model, a gender-specific one's male model.
-std::string ItemUpgradePanel::viewedModelName() const {
+std::shared_ptr<graphics::Model> ItemUpgradePanel::viewedModel() const {
     if (_type == UpgradableType::Armor) {
-        return _armourLooks[armourLook(*_item, _game.isTSL())].model;
+        return _services.resource.models.get(_armourLooks[armourLook(*_item, _game.isTSL())].model);
     }
-    return _item->modelResRef('m');
+    return _item->model('m');
 }
 
 // Each 3D view shows the light model standing in the GUI room; a room that
@@ -1611,7 +1655,7 @@ void ItemUpgradePanel::refresh3D() {
     // An item whose model does not load is not shown: the view holds the
     // room and the light model alone.
     removeShownItem();
-    const auto itemModel = _services.resource.models.get(viewedModelName());
+    const auto itemModel = viewedModel();
     if (!itemModel) {
         return;
     }
@@ -1657,9 +1701,12 @@ void ItemUpgradePanel::refresh3D() {
 void ItemUpgradePanel::placeInstalledUpgrades() {
     const bool tsl = _game.isTSL();
     const auto &infos = slotInfos();
-    // A lightsaber upcrystals.2da doesn't list shows no colour crystal.
+    // A lightsaber upcrystals.2da doesn't list shows no colour crystal; a
+    // built one shows the very crystal installed in it, when it has one.
     if (_type == UpgradableType::Lightsaber) {
-        if (const auto row = crystalRow(*_item)) {
+        if (auto installed = installedCrystalItem(_game, *_item)) {
+            _slots[kLightsaberColourSlot].held = std::move(installed);
+        } else if (const auto row = crystalRow(*_item)) {
             _slots[kLightsaberColourSlot].held = _game.newItemFromBlueprint(boost::to_lower_copy(_crystalTable->getString(*row, "Template")));
         }
     }
@@ -1916,9 +1963,16 @@ void ItemUpgradePanel::showList(int slot) {
     const auto &upgradeType = slotInfos()[slot].upgradeType;
     const auto inventory = partyInventory();
     if (!upgradeType) {
-        // The colour crystal can be changed, never taken out.
+        // The colour crystal can be changed, never taken out. A lightsaber
+        // built from parts whose properties don't show what its colour
+        // contributed keeps its crystal: another would leave or double it.
         _candidates.push_back(Candidate {place.held, std::nullopt, true, false});
-        for (int row = 0; row < _crystalTable->getRowCount(); ++row) {
+        const bool changeable = !_item->lightsaberConstruction() || knowsColourContribution();
+        if (!changeable) {
+            warn("Lightsaber " + _item->tag() + " keeps its crystal: its properties don't show what its colour contributed",
+                 LogChannel::GUI);
+        }
+        for (int row = 0; changeable && row < _crystalTable->getRowCount(); ++row) {
             const auto tag = boost::to_lower_copy(_crystalTable->getString(row, "Template"));
             if (tag == place.held->tag()) {
                 continue;
@@ -2070,9 +2124,22 @@ void ItemUpgradePanel::pick(int entry) {
         return;
     }
     if (colour) {
-        swapLightsaber(*candidate.row);
+        if (refusesUnreadableConstruction(_game, *_item)) {
+            closeList();
+            return;
+        }
+        if (!_item->lightsaberConstruction()) {
+            swapLightsaber(*candidate.row);
+        } else if (!recolourLightsaber(*candidate.row)) {
+            closeList();
+            return;
+        }
         giveBack(place.held);
         place.held = take(candidate.item);
+        // A built lightsaber keeps the crystal taken, as the very item it is.
+        if (_item->lightsaberConstruction()) {
+            recordInstalledCrystal(_game, *_item, *place.held);
+        }
         closeList();
         refresh3D();
         return;
@@ -2129,10 +2196,30 @@ void ItemUpgradePanel::pick(int entry) {
     closeList();
 }
 
+// A lightsaber built from parts stays the same weapon: its crystal changes in
+// place, with what the swap would take from the new colour's template (see
+// Item::recolourLightsaber). Without that template it keeps its crystal.
+bool ItemUpgradePanel::recolourLightsaber(int row) {
+    const auto colour = colourTemplate(row);
+    if (!colour) {
+        warn("Lightsaber " + _item->tag() + " keeps its crystal: the template of the new colour is missing", LogChannel::GUI);
+        return false;
+    }
+    const auto current = crystalRow(*_item);
+    const auto previous = current ? colourTemplate(*current) : nullptr;
+    const auto column = *colourTemplateColumn(_item->itemType());
+    _item->recolourLightsaber(
+        boost::to_lower_copy(_crystalTable->getString(row, "Template")),
+        *colour,
+        boost::to_lower_copy(_crystalTable->getString(row, column)),
+        previous.get());
+    return true;
+}
+
 // The colour is the lightsaber itself: another template of the chosen colour
 // takes its place, keeping its upgrades.
 void ItemUpgradePanel::swapLightsaber(int crystalRow) {
-    const auto column = *crystalColumn(_item->itemType());
+    const auto column = *colourTemplateColumn(_item->itemType());
     auto lightsaber = _game.newItemFromBlueprint(boost::to_lower_copy(_crystalTable->getString(crystalRow, column)));
     lightsaber->setIdentified(true);
     lightsaber->setUpgrades(_item->upgrades());
@@ -2647,6 +2734,17 @@ void UpgradeSelectionGUI::populate() {
 // the party inventory, one split off its stack.
 void UpgradeSelectionGUI::beginUpgrade(const UpgradableItem &entry, bool direct) {
     auto item = entry.item.resolve();
+    // Refused before it leaves its place, the item stays where it was. A
+    // script's item is refused as the workbench opens, whose opening holds a
+    // box shown now under it: that refusal is told once the workbench shows.
+    if (item && refusedForUnreadableConstruction(*item)) {
+        if (direct) {
+            _unreadableRefusalPending = true;
+        } else {
+            tellUnreadableConstruction(_game);
+        }
+        return;
+    }
     _origin = {};
     _origin.direct = direct;
     _origin.type = entry.type;
@@ -2686,7 +2784,7 @@ void UpgradeSelectionGUI::beginUpgrade(const UpgradableItem &entry, bool direct)
             // dropable and pickpocketable marks, which a copy doesn't take.
             if (item->stackSize() > 1) {
                 item->setStackSize(item->stackSize() - 1);
-                auto split = _game.newItemClone(*item);
+                auto split = _game.newItemClone(*item, ItemCopy::AnotherItem);
                 split->setStackSize(1);
                 split->keepMarksOf(*item);
                 item = std::move(split);
@@ -2880,6 +2978,10 @@ void UpgradeSelectionGUI::onClick(const std::string &control) {
 
 void UpgradeSelectionGUI::update(float dt) {
     GameGUI::update(dt);
+    if (_unreadableRefusalPending) {
+        _unreadableRefusalPending = false;
+        tellUnreadableConstruction(_game);
+    }
     switch (_openPanel) {
     case OpenPanel::Creation:
         _creation->update(dt);

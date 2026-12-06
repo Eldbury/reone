@@ -74,6 +74,8 @@
 #include "reone/game/gui/saveload.h"
 #include "reone/game/gui/sounds.h"
 #include "reone/game/gui/store.h"
+#include "reone/game/lightsaberbenchtool.h"
+#include "reone/game/lightsaberworkbench.h"
 #include "reone/game/location.h"
 #include "reone/game/minigame.h"
 #include "reone/game/object/door.h"
@@ -1087,6 +1089,34 @@ void Game::initConsole() {
     registerConsoleCommand("showpath", "show debug overlay for pathfinding", &Game::consoleShowPath);
 
     if (_options.game.developer) {
+        // DEVELOPMENT ONLY: a window for exercising lightsaber construction;
+        // no workbench of the game offers it.
+        _console.registerCommand("lightsaberbench", "development: lightsaber construction window (lightsaberbench help)", [this](const ConsoleArgs &args) {
+            std::vector<std::string> words;
+            for (size_t i = 1; i < args.size(); ++i) {
+                words.emplace_back(args[i].value());
+            }
+            if (!_lightsaberBench) {
+                _lightsaberBench = std::make_unique<LightsaberBenchTool>(*this);
+            }
+            const auto told = _lightsaberBench->runCommand(words);
+            _console.printLine(told);
+            info("lightsaberbench: " + told);
+        });
+        // DEVELOPMENT ONLY: the workbench prototype, a bench seen in 3D;
+        // no workbench of the game offers it either.
+        _console.registerCommand("lightsaberworkbench", "development: lightsaber workbench prototype (lightsaberworkbench help)", [this](const ConsoleArgs &args) {
+            std::vector<std::string> words;
+            for (size_t i = 1; i < args.size(); ++i) {
+                words.emplace_back(args[i].value());
+            }
+            if (!_lightsaberWorkbench) {
+                _lightsaberWorkbench = std::make_unique<LightsaberWorkbench>(*this);
+            }
+            const auto told = _lightsaberWorkbench->runCommand(words);
+            _console.printLine(told);
+            info("lightsaberworkbench: " + told);
+        });
         registerConsoleCommand("minigameinfo", "print minigame metadata for current area", &Game::consoleMiniGameInfo);
         registerConsoleCommand("swoopstate", "print the state of the running swoop race", &Game::consoleSwoopState);
         registerConsoleCommand("startswooprace", "start the swoop race of the current module, or start it again", &Game::consoleStartSwoopRace);
@@ -1157,6 +1187,11 @@ bool Game::isCoolingDown(const input::Event &event) {
 }
 
 bool Game::handle(const input::Event &event) {
+    // DEVELOPMENT ONLY: the workbench prototype covers the game and takes the
+    // mouse itself; the game takes nothing meanwhile.
+    if (_lightsaberWorkbench && _lightsaberWorkbench->isOpen()) {
+        return true;
+    }
     // Either Shift is the alternate actions key: pressing one holds it and
     // releasing one lets it go. While a menu, the credits or a popup holds
     // the input, a Shift is taken only when its keymap row lets menus take
@@ -1586,6 +1621,12 @@ void Game::updateFrame(float frameTime) {
     if (_showImGui) {
         updateImGui(dt);
     }
+    if (_lightsaberBench) {
+        _lightsaberBench->update(dt);
+    }
+    if (_lightsaberWorkbench) {
+        _lightsaberWorkbench->update(dt);
+    }
 }
 
 void Game::render() {
@@ -1594,6 +1635,12 @@ void Game::render() {
     } else {
         renderScene();
         renderGUI();
+    }
+    if (_lightsaberBench) {
+        _lightsaberBench->renderPreview();
+    }
+    if (_lightsaberWorkbench) {
+        _lightsaberWorkbench->render();
     }
 }
 
@@ -4527,14 +4574,14 @@ std::shared_ptr<Item> Game::newItemFromBlueprint(const std::string &resRef) {
     return item;
 }
 
-std::shared_ptr<Item> Game::newItemClone(const Item &source) {
+std::shared_ptr<Item> Game::newItemClone(const Item &source, ItemCopy copy) {
     std::vector<std::shared_ptr<Object>> noObsolete;
     std::shared_ptr<Item> item;
     replaceRuntimeObjectGraph(
         noObsolete,
         [&]() {
             item = newItem();
-            item->clone(source);
+            item->clone(source, copy);
         },
         []() noexcept {});
     return item;

@@ -45,7 +45,7 @@ public:
     std::shared_ptr<graphics::Camera> camera() const { return _camera; }
 
     void setOrthographicProjection(float left, float right, float bottom, float top, float zNear, float zFar);
-    void setPerspectiveProjection(float fovy, float aspect, float zNear, float zFar);
+    void setPerspectiveProjection(float fovy, float aspect, float zNear, float zFar, glm::vec2 shift = glm::vec2(0.0f));
 
 private:
     std::shared_ptr<graphics::Camera> _camera;

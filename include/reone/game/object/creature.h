@@ -1608,6 +1608,11 @@ public:
 
     void updateModelAnimation();
     /**
+     * An item it wears or wields changed without changing hands: it takes on
+     * what its equipment now gives it, as on equipping, and is drawn again.
+     */
+    void refreshEquipment();
+    /**
      * Each frame a standing creature's loop follows its state: the controlled
      * leader acting freely and following party members are held to their
      * pose, everyone else folds between pause, ready and injured pause.
@@ -2336,7 +2341,8 @@ public:
     std::shared_ptr<Object> attemptedSpellTarget() const { return _combatState.attemptedSpellTarget.resolve(); }
     /** How far a cleave reaches from the creature to \p target. */
     float maxCleaveRange(std::optional<std::reference_wrapper<const Creature>> target) const;
-    std::string getWeaponModelName(int slot) const;
+    /** The model of the item in a weapon slot; none for an empty slot or a model that does not load. */
+    std::shared_ptr<graphics::Model> getWeaponModel(int slot) const;
     void setAttemptedAttackTarget(uint32_t target);
     void beginCombatAttack(Object &target, FeatType feat);
     /** Attack records are stored in action-owned buffers, not in the creature. */

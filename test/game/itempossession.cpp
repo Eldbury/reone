@@ -614,3 +614,38 @@ TEST(ContainerGiveTake, taking_everything_empties_the_container_into_the_shared_
 }
 
 } // namespace
+
+// The TSL reward script rerolls a lightsaber the party leader already holds,
+// asking by the colour's tag: a lightsaber built with a colour's vanilla tag
+// answers to the tag of the colour it has now, as a vanilla one would; one
+// with a tag of its own answers to that tag only. Its identity never changes.
+TEST(ItemPossession, a_built_lightsaber_answers_to_the_colour_tag_vanilla_would_give_it_after_a_crystal_change) {
+    TestEngine &engine = testEngine();
+    expectItemTables(engine);
+    PossessionHarness harness;
+    auto party = makeControlledCompanionParty(harness.game());
+    auto colourTagged = makeItem(harness.game(), "g_w_lghtsbr01", kMeleeWeaponBaseItem, 1);
+    auto ownTagged = makeItem(harness.game(), "lsp_test_b", kMeleeWeaponBaseItem, 1);
+    const std::vector<LightsaberConstruction::Part> parts {{"lsp_emt_b", std::nullopt, ""}};
+    colourTagged->constructLightsaber(parts, "u_l_colo_01");
+    ownTagged->constructLightsaber(parts, "u_l_colo_01");
+    const auto colourTaggedIdentity = colourTagged->lightsaberConstruction()->identity;
+    const auto ownTaggedIdentity = ownTagged->lightsaberConstruction()->identity;
+    party.actualPlayer->addItem(colourTagged);
+    party.actualPlayer->addItem(ownTagged);
+    auto blue = makeItem(harness.game(), "g_w_lghtsbr01", kMeleeWeaponBaseItem, 1);
+    auto red = makeItem(harness.game(), "g_w_lghtsbr02", kMeleeWeaponBaseItem, 1);
+
+    // when
+    colourTagged->recolourLightsaber("u_l_colo_04", *red, "g_w_lghtsbr02", blue.get());
+    ownTagged->recolourLightsaber("u_l_colo_04", *red, "g_w_lghtsbr02", blue.get());
+
+    // then
+    auto leader = harness.call("GetPartyLeader", {});
+    EXPECT_EQ(colourTagged->id(), harness.possessedBy(leader, "g_w_lghtsbr02"));
+    EXPECT_NE(colourTagged->id(), harness.possessedBy(leader, "g_w_lghtsbr01"));
+    EXPECT_EQ(ownTagged->id(), harness.possessedBy(leader, "LSP_TEST_B"));
+    EXPECT_NE(ownTagged->id(), harness.possessedBy(leader, "g_w_lghtsbr02"));
+    EXPECT_EQ(colourTaggedIdentity, colourTagged->lightsaberConstruction()->identity);
+    EXPECT_EQ(ownTaggedIdentity, ownTagged->lightsaberConstruction()->identity);
+}

@@ -45,6 +45,70 @@ class IGffs;
 
 namespace game {
 
+/**
+ * A lightsaber built from parts: one physical weapon, which keeps its identity
+ * through saves, hands, owners and every change to its parts or crystal. Its
+ * parts make its hilt; its crystal sets its blade.
+ */
+struct LightsaberConstruction {
+    /** The version of the record it is saved as. */
+    static constexpr int kVersion = 1;
+    /** Its identity is this many hex digits. */
+    static constexpr size_t kIdentityLength = 32;
+
+    struct Part {
+        /** The component: the resref of its model. */
+        std::string component;
+        /** The part it hangs from, by its place among the parts; none for the first. */
+        std::optional<int> parent;
+        /** The parent's connector it hangs from; the first part hangs from none. */
+        std::string socket;
+        /**
+         * A fitting on the parent's surface (socket "surface"): how far along the
+         * parent it sits, metres from the parent model's origin along its axis,
+         * and which way round, degrees about the axis from the model's +X.
+         */
+        float along {0.0f};
+        float turn {0.0f};
+
+        bool operator==(const Part &other) const {
+            return component == other.component && parent == other.parent && socket == other.socket && along == other.along && turn == other.turn;
+        }
+    };
+
+    /** 128 random bits as lower-case hex digits, drawn apart from any gameplay random stream. */
+    std::string identity;
+    std::vector<Part> parts;
+    /** The crystal setting the blade: the resref of its template. */
+    std::string crystal;
+    /**
+     * The crystal itself, installed: the record of the item as it was taken
+     * from an inventory, so that taking it out gives back that very item.
+     * None for a lightsaber whose crystal was never an item, as one authored
+     * so in a template. Never dropped: a record whose item is not the crystal
+     * named above keeps both, is told on reading, and gives back the item.
+     * Not compared: a weapon is told by its identity.
+     */
+    std::shared_ptr<const resource::Gff> crystalItem;
+
+    /** A new identity, for a weapon that did not exist before. */
+    static std::string newIdentity();
+
+    bool operator==(const LightsaberConstruction &other) const {
+        return identity == other.identity && parts == other.parts && crystal == other.crystal;
+    }
+};
+
+/**
+ * What a copy of an item is: the same physical item, as a backup restored in
+ * its place or a preview of it, or another item made like it, as one split off
+ * a stack, sold from a stock or made at a workbench.
+ */
+enum class ItemCopy {
+    SameItem,
+    AnotherItem
+};
+
 class Item : public Object {
 public:
     /** Item types (baseitems.2da ItemType) with rules of their own. */
@@ -155,6 +219,13 @@ public:
          * other value names no slot, and is kept and saved as it was read.
          */
         uint16_t upgradeMark {kNoUpgradeMark};
+        /**
+         * A lightsaber built from parts: the template, by its resref, of the
+         * crystal colour that contributed the property, so that another
+         * crystal takes away exactly what this one gave, whatever other
+         * property has the same values. Empty for any other property.
+         */
+        std::string colourTemplate;
         /** The uses left today of a property used so many times a day; none when not recorded. */
         std::optional<int> usesPerDay;
         bool usable {true};
@@ -212,9 +283,10 @@ public:
     /**
      * Takes another item's tag, name and item state. The plot flag and the
      * stolen mark are not taken: a copy starts as not plot and not stolen,
-     * dropable and pickpocketable.
+     * dropable and pickpocketable. A copy that is another item made like it
+     * takes its lightsaber construction under an identity of its own.
      */
-    void clone(const Item &from);
+    void clone(const Item &from, ItemCopy copy);
     /**
      * Takes the plot flag and the stolen, dropable and pickpocketable marks
      * of the stack this item was split off, which a copy doesn't take.
@@ -252,6 +324,86 @@ public:
      * cut to the length of a resource name.
      */
     std::string modelResRef(std::optional<char> genderLetter = std::nullopt) const;
+    /**
+     * The model the item is drawn with wherever it is shown on its own model:
+     * in a hand, in a 3D view, in flight. The gender letter is as for
+     * modelResRef. None when the model does not load.
+     *
+     * A lightsaber built from parts takes its blade from its crystal: the
+     * model the colour swap would give it for that crystal (see
+     * crystalColourTemplate), whatever the item's own variation. That model
+     * is drawn with its hilt made of the parts (see assembleLightsaber), the
+     * same model for every lightsaber built alike with the same crystal. A
+     * crystal that gives no colour leaves the item's own model; parts that
+     * cannot be hung are not drawn; each problem is told.
+     */
+    std::shared_ptr<graphics::Model> model(std::optional<char> genderLetter = std::nullopt) const;
+
+    /** How the item was built from parts, when it is a lightsaber built so; none otherwise. */
+    const std::optional<LightsaberConstruction> &lightsaberConstruction() const { return _lightsaberConstruction; }
+    /**
+     * Whether the item holds a lightsaber construction record it cannot read:
+     * a damaged one, or one of a version this engine doesn't know. It is used
+     * as the lightsaber its template makes, and the record is kept as it was
+     * read, written back unchanged with the item and carried by a copy of the
+     * same item; nothing that would lose it may change the item. An item with
+     * no construction record at all holds none.
+     */
+    bool hasUnreadableLightsaberConstruction() const { return static_cast<bool>(_unreadableLightsaberConstruction); }
+    /** Why the item's lightsaber construction record cannot be read; blank when it holds no such record. */
+    std::string unreadableLightsaberConstructionFault() const;
+    /**
+     * Keeps \p record, the record of the crystal item a built lightsaber's
+     * record names, as the crystal installed in it (see
+     * LightsaberConstruction::crystalItem); none forgets it.
+     */
+    void setLightsaberCrystalItem(std::shared_ptr<const resource::Gff> record);
+    /**
+     * Builds the item from \p parts around \p crystal: a new weapon, with a
+     * new identity.
+     */
+    void constructLightsaber(std::vector<LightsaberConstruction::Part> parts, std::string crystal);
+    /**
+     * Builds the item, just made from \p colourResRef, the template of
+     * \p crystal's colour, into a new lightsaber of \p parts. Every property
+     * it has came from that template, so each is marked as its, and a later
+     * crystal takes exactly them away. Never for an item that had properties
+     * of any other origin: those would be marked too.
+     */
+    void constructLightsaberFromColour(std::vector<LightsaberConstruction::Part> parts, std::string crystal, const std::string &colourResRef);
+    /**
+     * Rebuilds a built lightsaber's hilt from \p parts; the weapon, and its
+     * identity, stay. In a hand, it is drawn anew at once.
+     */
+    void setLightsaberParts(std::vector<LightsaberConstruction::Part> parts);
+    /**
+     * Sets another crystal in a built lightsaber, its properties untouched;
+     * the weapon, and its identity, stay. The installed crystal item, a
+     * physical thing, stays as it is: only a LightsaberWork or the workbench
+     * moves crystals. In a hand, it is drawn anew at once.
+     */
+    void setLightsaberCrystal(std::string crystal);
+    /**
+     * Sets \p crystal in a built lightsaber in place, with what the colour
+     * swap would take from \p colour, the template (\p colourResRef) of the
+     * new crystal's colour:
+     * - the properties a colour template contributed go, and \p colour's
+     *   take their place at the head of the list, each marked as its;
+     * - its cost becomes \p colour's; its TSL upgrade level stays its own;
+     * - a tag that is the old colour's template's, \p previous's, as a
+     *   vanilla lightsaber's is, becomes \p colour's; any other stays.
+     * The item, its identity, name and description, its upgrades, the
+     * properties its slots' upgrades added and every property no colour
+     * contributed stay as they are.
+     */
+    void recolourLightsaber(const std::string &crystal, const Item &colour, const std::string &colourResRef, const Item *previous);
+    /**
+     * Whether a built lightsaber's properties show what its colour
+     * contributed, so that a new crystal can take exactly that away: some
+     * are marked as a colour's, or its colour's template, \p colour,
+     * contributes none. Without the template, only marks tell.
+     */
+    bool knowsColourContribution(const Item *colour) const;
 
     bool isEquippable() const;
     bool isEquippable(int slot) const;
@@ -260,7 +412,9 @@ public:
     /**
      * Whether \p other is the same item: base item, tag, name, plot flag,
      * charges, upgrades, stolen flag and model variations alike, its use
-     * properties alike in order, and its other properties alike in order.
+     * properties alike in order, and its other properties alike in order. A
+     * lightsaber built from parts is the same only as a copy of the one
+     * weapon, its identity included: two built alike are two weapons.
      */
     bool isIdenticalTo(const Item &other) const;
     bool mergeStackFrom(Item &other);
@@ -624,6 +778,15 @@ private:
     bool _pickpocketable {true};
     bool _nonEquippable {false};
     bool _newlyAcquired {false};
+    std::optional<LightsaberConstruction> _lightsaberConstruction;
+    /** A lightsaber construction record the item holds but cannot read, as it was read. */
+    struct UnreadableLightsaberConstruction {
+        /** The record's own field, alone in a struct. */
+        std::shared_ptr<const resource::Gff> field;
+        /** Why it cannot be read. */
+        std::string fault;
+    };
+    std::optional<UnreadableLightsaberConstruction> _unreadableLightsaberConstruction;
     // END Serializable
 
     uint32_t _ownerId {script::kObjectInvalid};
@@ -722,11 +885,31 @@ private:
         bool completeRecord);
     void deserializeProperties(const resource::Gff &gff);
     void deserializeBase(const resource::Gff &gff);
+    /**
+     * Reads the record's lightsaber construction, when it has one. A saved
+     * construction keeps its identity; one in a template is a new weapon
+     * each time, with a new identity. A record that cannot be read is
+     * reported and leaves the item without one, the record itself kept in
+     * the item's save record as it was.
+     */
+    void deserializeLightsaberConstruction(const resource::Gff &gff, const SerializedIdentityContext &identityContext);
+    /** Takes on what an activation or disguise property sets on the item. */
+    void notePropertyEffect(PropertyEntry &entry);
+    /** Whether both hold no unreadable lightsaber construction record, or the same one. */
+    bool sameUnreadableLightsaberConstruction(const Item &other) const;
+    /** Has the creature wielding the item, if any, draw it as it now is. */
+    void refreshWielder();
+    /** A built lightsaber's model as its crystal's colour gives it; none, told, when it gives none. */
+    std::optional<std::string> crystalBladeModelResRef(std::optional<char> genderLetter) const;
+    /** The base item and model variation of the colour a built lightsaber's crystal gives it; none, told when \p tell, when it gives none. */
+    std::optional<std::pair<int, int>> crystalColourVariation(bool tell) const;
     /** Reads the base item's row of baseitems.2da. */
     void loadBaseItem();
     /**
      * Loads the inventory icon: a base item with a model type takes the one
-     * of its texture variation, any other the one of its model variation.
+     * of its texture variation, any other the one of its model variation. A
+     * lightsaber built from parts takes the one of the colour its crystal
+     * gives it, as its blade is drawn, whatever template it was made from.
      */
     void loadIcon();
     void loadAmmunitionType();

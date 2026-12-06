@@ -445,7 +445,7 @@ std::shared_ptr<ModelSceneNode> CharacterMenu::getSceneModel(ISceneGraph &sceneG
         switch (item.first) {
         case InventorySlots::body: {
             auto previewItem = _game.newPresentationItem();
-            previewItem->clone(*item.second);
+            previewItem->clone(*item.second, ItemCopy::SameItem);
             character->equip(item.first, previewItem);
             break;
         }

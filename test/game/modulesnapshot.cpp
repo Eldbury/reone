@@ -30,6 +30,7 @@
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/classes.h"
 #include "reone/game/game.h"
+#include "reone/game/lightsaberwork.h"
 #include "reone/game/modulesnapshot.h"
 #include "reone/game/object/area.h"
 #include "reone/game/object/camera/static.h"
@@ -2718,3 +2719,344 @@ TEST_F(SnapshotFixture, creature_records_carry_the_creation_script_flag) {
 }
 
 } // namespace
+
+namespace {
+
+std::vector<LightsaberConstruction::Part> builtHilt() {
+    return {{"lsp_emt_b", std::nullopt, ""}, {"lsp_adp_ss", 0, "bottom"}, {"lsp_chm_b", 1, "bottom"}};
+}
+
+// Reading any item record looks up its base item's ammunition.
+void expectBaseItems(TestEngine &engine) {
+    resource::TwoDA::Builder builder;
+    builder.columns({"itemclass", "ammunitiontype"});
+    builder.row({"w_lghtsbr", ""});
+    std::shared_ptr<resource::TwoDA> table(builder.build());
+    EXPECT_CALL(engine.resourceModule().twoDas(), get("baseitems")).Times(AnyNumber()).WillRepeatedly(Return(table));
+}
+
+// A saved item record read back as the load reads it, its base item left out
+// so the record needs no row of its own in the base item table.
+std::shared_ptr<Item> readBack(Game &game, const Gff &record, const std::string &module) {
+    auto copy = record.deepCopy();
+    removeSaveField(*copy, "BaseItem");
+    auto item = game.newItem();
+    item->deserialize(*copy, SerializedIdentityContext::moduleGraph(module));
+    return item;
+}
+
+std::shared_ptr<Gff> recordByTag(const std::vector<std::shared_ptr<Gff>> &records, const std::string &tag) {
+    for (const auto &record : records) {
+        if (record->getString("Tag") == tag) {
+            return record;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(SnapshotFixture, built_lightsabers_save_how_they_were_built_with_their_identities) {
+    expectBaseItems(engine);
+    // given: two lightsabers built alike lie in a container, a third is
+    // wielded, and an unbuilt one lies beside them
+    auto container = game.newPlaceable();
+    auto wielder = game.newCreature();
+    wielder->setPC(false);
+    auto first = game.newOwnedItem();
+    auto second = game.newOwnedItem();
+    auto wielded = game.newOwnedItem();
+    auto unbuilt = game.newOwnedItem();
+    first->setTag("first");
+    second->setTag("second");
+    wielded->setTag("wielded");
+    unbuilt->setTag("unbuilt");
+    first->constructLightsaber(builtHilt(), "g_w_sbrcrstl14");
+    second->constructLightsaber(builtHilt(), "g_w_sbrcrstl14");
+    wielded->constructLightsaber(builtHilt(), "g_w_sbrcrstl18");
+    container->addItem(first);
+    container->addItem(second);
+    container->addItem(unbuilt);
+    TestGameModule::setSnapshotEquipment(*wielder, InventorySlots::rightWeapon, wielded);
+    TestGameModule::addSnapshotObject(*area, container);
+    TestGameModule::addSnapshotObject(*area, wielder);
+
+    // when
+    auto saved = ModuleSnapshotBuilder(game, "tat_m17ab").build();
+
+    // then
+    ASSERT_TRUE(saved) << saved.message;
+    auto containerRecord = recordById(*saved.snapshot->git, "Placeable List", container->id());
+    auto wielderRecord = recordById(*saved.snapshot->git, "Creature List", wielder->id());
+    ASSERT_TRUE(containerRecord);
+    ASSERT_TRUE(wielderRecord);
+    const auto items = containerRecord->getList("ItemList");
+    auto firstRecord = recordByTag(items, "first");
+    auto secondRecord = recordByTag(items, "second");
+    auto unbuiltRecord = recordByTag(items, "unbuilt");
+    auto wieldedRecord = recordByTag(wielderRecord->getList("Equip_ItemList"), "wielded");
+    ASSERT_TRUE(firstRecord && secondRecord && unbuiltRecord && wieldedRecord);
+    auto construction = firstRecord->findStruct("Construction");
+    ASSERT_TRUE(construction);
+    EXPECT_EQ(1, construction->getInt("Version"));
+    EXPECT_EQ(first->lightsaberConstruction()->identity, construction->getString("Identity"));
+    EXPECT_EQ(3u, construction->getList("Parts").size());
+    EXPECT_FALSE(unbuiltRecord->has("Construction"));
+
+    for (const auto &[record, item] : {std::pair {firstRecord, first}, std::pair {secondRecord, second}, std::pair {wieldedRecord, wielded}}) {
+        auto loaded = readBack(game, *record, "tat_m17ab");
+        EXPECT_EQ(item->lightsaberConstruction(), loaded->lightsaberConstruction()) << item->tag();
+    }
+    EXPECT_NE(readBack(game, *firstRecord, "tat_m17ab")->lightsaberConstruction()->identity,
+              readBack(game, *secondRecord, "tat_m17ab")->lightsaberConstruction()->identity);
+    EXPECT_FALSE(readBack(game, *unbuiltRecord, "tat_m17ab")->lightsaberConstruction());
+}
+
+TEST_F(SnapshotFixture, a_built_lightsabers_fittings_save_where_they_are_and_no_other_part_says_where) {
+    expectBaseItems(engine);
+    // given: a plate on the chamber, a button on the emitter
+    auto container = game.newPlaceable();
+    auto item = game.newOwnedItem();
+    item->setTag("fitted");
+    auto hilt = builtHilt();
+    LightsaberConstruction::Part plate {"lsp_act_redbox", 2, "surface"};
+    plate.along = 0.0475f;
+    plate.turn = 225.0f;
+    LightsaberConstruction::Part button {"lsp_act_knob", 0, "surface"};
+    button.along = 0.012f;
+    button.turn = 15.0f;
+    hilt.push_back(plate);
+    hilt.push_back(button);
+    item->constructLightsaber(hilt, "g_w_sbrcrstl14");
+    container->addItem(item);
+    TestGameModule::addSnapshotObject(*area, container);
+
+    // when
+    auto saved = ModuleSnapshotBuilder(game, "tat_m17ab").build();
+
+    // then
+    ASSERT_TRUE(saved) << saved.message;
+    auto containerRecord = recordById(*saved.snapshot->git, "Placeable List", container->id());
+    ASSERT_TRUE(containerRecord);
+    auto record = recordByTag(containerRecord->getList("ItemList"), "fitted");
+    ASSERT_TRUE(record);
+    const auto parts = record->findStruct("Construction")->getList("Parts");
+    ASSERT_EQ(5u, parts.size());
+    EXPECT_FALSE(parts[2]->has("Along"));
+    EXPECT_FLOAT_EQ(0.0475f, parts[3]->getFloat("Along"));
+    EXPECT_FLOAT_EQ(225.0f, parts[3]->getFloat("Turn"));
+    EXPECT_FLOAT_EQ(15.0f, parts[4]->getFloat("Turn"));
+    auto loaded = readBack(game, *record, "tat_m17ab");
+    EXPECT_EQ(item->lightsaberConstruction(), loaded->lightsaberConstruction());
+}
+
+TEST_F(SnapshotFixture, a_construction_that_cannot_be_read_is_saved_again_as_it_was) {
+    expectBaseItems(engine);
+    // given: a saved lightsaber whose construction is of a version this game
+    // does not read
+    auto record = Gff::Builder()
+                      .type(0)
+                      .field(Gff::Field::newDword("ObjectId", 80))
+                      .field(Gff::Field::newCExoString("Tag", "unread"))
+                      .field(Gff::Field::newStruct("Construction", Gff::Builder()
+                                                                       .type(0)
+                                                                       .field(Gff::Field::newInt("Version", 2))
+                                                                       .field(Gff::Field::newCExoString("Identity", "fedcba9876543210fedcba9876543210"))
+                                                                       .field(Gff::Field::newCExoString("Future", "kept"))
+                                                                       .build()))
+                      .build();
+    auto container = game.newPlaceable();
+    auto item = game.newOwnedItem();
+    item->deserialize(*record, SerializedIdentityContext::moduleGraph("tat_m17ab"));
+    item->captureSaveRecord(*record, SerializedIdentityContext::moduleGraph("tat_m17ab"), {SaveRecordOriginKind::PlaceableItem, "a"});
+    container->addItem(item);
+    TestGameModule::addSnapshotObject(*area, container);
+
+    // when
+    auto saved = ModuleSnapshotBuilder(game, "tat_m17ab").build();
+
+    // then
+    ASSERT_TRUE(saved) << saved.message;
+    EXPECT_FALSE(item->lightsaberConstruction());
+    auto containerRecord = recordById(*saved.snapshot->git, "Placeable List", container->id());
+    ASSERT_TRUE(containerRecord);
+    auto itemRecord = recordByTag(containerRecord->getList("ItemList"), "unread");
+    ASSERT_TRUE(itemRecord);
+    auto construction = itemRecord->findStruct("Construction");
+    ASSERT_TRUE(construction);
+    EXPECT_EQ(2, construction->getInt("Version"));
+    EXPECT_EQ("fedcba9876543210fedcba9876543210", construction->getString("Identity"));
+    EXPECT_EQ("kept", construction->getString("Future"));
+}
+
+TEST_F(SnapshotFixture, the_properties_a_crystal_colour_gave_a_built_lightsaber_save_marked_as_its) {
+    expectBaseItems(engine);
+    // given: a built lightsaber recoloured from a template of two properties
+    auto container = game.newPlaceable();
+    auto built = game.newOwnedItem();
+    built->setTag("built");
+    built->constructLightsaber(builtHilt(), "g_w_sbrcrstl14");
+    auto colour = game.newItem();
+    colour->deserialize(*Gff::Builder()
+                             .field(Gff::Field::newList("PropertiesList",
+                                                        {Gff::Builder().type(0).field(Gff::Field::newWord("PropertyName", 38)).field(Gff::Field::newByte("CostTable", 1)).field(Gff::Field::newWord("CostValue", 2)).build(),
+                                                         Gff::Builder().type(0).field(Gff::Field::newWord("PropertyName", 11)).field(Gff::Field::newByte("CostTable", 1)).field(Gff::Field::newWord("CostValue", 4)).build()}))
+                             .build(),
+                         SerializedIdentityContext::templateResource("g_w_lghtsbr02"));
+    built->recolourLightsaber("g_w_sbrcrstl18", *colour, "g_w_lghtsbr02", nullptr);
+    container->addItem(built);
+    TestGameModule::addSnapshotObject(*area, container);
+    ASSERT_EQ(2u, built->properties().size());
+
+    // when
+    auto saved = ModuleSnapshotBuilder(game, "tat_m17ab").build();
+
+    // then
+    ASSERT_TRUE(saved) << saved.message;
+    auto containerRecord = recordById(*saved.snapshot->git, "Placeable List", container->id());
+    ASSERT_TRUE(containerRecord);
+    auto record = recordByTag(containerRecord->getList("ItemList"), "built");
+    ASSERT_TRUE(record);
+    const auto properties = record->getList("PropertiesList");
+    ASSERT_EQ(2u, properties.size());
+    for (const auto &property : properties) {
+        EXPECT_EQ("g_w_lghtsbr02", property->getString("ColourTemplate"));
+    }
+    auto loaded = readBack(game, *record, "tat_m17ab");
+    ASSERT_EQ(2u, loaded->properties().size());
+    for (const auto &property : loaded->properties()) {
+        EXPECT_EQ("g_w_lghtsbr02", property.colourTemplate);
+    }
+    EXPECT_EQ("g_w_sbrcrstl18", loaded->lightsaberConstruction()->crystal);
+}
+
+TEST_F(SnapshotFixture, the_crystal_installed_in_a_built_lightsaber_is_saved_with_it_and_comes_back_out_as_that_item) {
+    expectBaseItems(engine);
+    // given: a built lightsaber holding a stolen crystal
+    auto container = game.newPlaceable();
+    auto built = game.newOwnedItem();
+    built->setTag("built");
+    built->constructLightsaber(builtHilt(), "g_w_sbrcrstl14");
+    auto crystal = game.newItem();
+    crystal->deserialize(*Gff::Builder().field(Gff::Field::newCExoString("Tag", "g_w_sbrcrstl14")).build(), SerializedIdentityContext::templateResource("g_w_sbrcrstl14"));
+    crystal->setStolen(true);
+    recordInstalledCrystal(game, *built, *crystal);
+    container->addItem(built);
+    TestGameModule::addSnapshotObject(*area, container);
+
+    // when
+    auto saved = ModuleSnapshotBuilder(game, "tat_m17ab").build();
+
+    // then
+    ASSERT_TRUE(saved) << saved.message;
+    auto containerRecord = recordById(*saved.snapshot->git, "Placeable List", container->id());
+    ASSERT_TRUE(containerRecord);
+    auto record = recordByTag(containerRecord->getList("ItemList"), "built");
+    ASSERT_TRUE(record);
+    auto loaded = readBack(game, *record, "tat_m17ab");
+    ASSERT_TRUE(loaded->lightsaberConstruction());
+    ASSERT_TRUE(loaded->lightsaberConstruction()->crystalItem);
+    auto out = installedCrystalItem(game, *loaded);
+    ASSERT_TRUE(out);
+    EXPECT_EQ("g_w_sbrcrstl14", out->tag());
+    EXPECT_TRUE(out->stolen());
+    EXPECT_EQ(built->lightsaberConstruction()->identity, loaded->lightsaberConstruction()->identity);
+}
+
+TEST_F(SnapshotFixture, an_installed_crystal_that_is_not_the_crystal_the_record_names_is_kept_and_saved_again) {
+    expectBaseItems(engine);
+    // given: a record whose installed crystal item is another crystal
+    auto record = Gff::Builder()
+                      .field(Gff::Field::newCExoString("Tag", "built"))
+                      .field(Gff::Field::newStruct("Construction", Gff::Builder()
+                                                                       .type(0)
+                                                                       .field(Gff::Field::newInt("Version", LightsaberConstruction::kVersion))
+                                                                       .field(Gff::Field::newCExoString("Identity", "0123456789abcdef0123456789abcdef"))
+                                                                       .field(Gff::Field::newResRef("Crystal", "g_w_sbrcrstl14"))
+                                                                       .field(Gff::Field::newList("Parts", {Gff::Builder().type(0).field(Gff::Field::newResRef("Component", "lsp_emt_b")).field(Gff::Field::newInt("Parent", -1)).field(Gff::Field::newCExoString("Socket", "")).build()}))
+                                                                       .field(Gff::Field::newStruct("CrystalItem", Gff::Builder().field(Gff::Field::newCExoString("Tag", "g_w_sbrcrstl18")).build()))
+                                                                       .build()))
+                      .build();
+
+    // when
+    auto loaded = readBack(game, *record, "tat_m17ab");
+
+    // then: the lightsaber keeps its construction and the crystal item it holds
+    ASSERT_TRUE(loaded->lightsaberConstruction());
+    EXPECT_EQ("g_w_sbrcrstl14", loaded->lightsaberConstruction()->crystal);
+    ASSERT_TRUE(loaded->lightsaberConstruction()->crystalItem);
+    EXPECT_EQ("g_w_sbrcrstl18", loaded->lightsaberConstruction()->crystalItem->getString("Tag"));
+
+    // and when saved again, the crystal item goes with it
+    auto container = game.newPlaceable();
+    container->addItem(loaded);
+    TestGameModule::addSnapshotObject(*area, container);
+    auto saved = ModuleSnapshotBuilder(game, "tat_m17ab").build();
+    ASSERT_TRUE(saved) << saved.message;
+    auto containerRecord = recordById(*saved.snapshot->git, "Placeable List", container->id());
+    ASSERT_TRUE(containerRecord);
+    auto resaved = recordByTag(containerRecord->getList("ItemList"), "built");
+    ASSERT_TRUE(resaved);
+    auto construction = resaved->findStruct("Construction");
+    ASSERT_TRUE(construction);
+    auto crystalItem = construction->findStruct("CrystalItem");
+    ASSERT_TRUE(crystalItem);
+    EXPECT_EQ("g_w_sbrcrstl18", crystalItem->getString("Tag"));
+}
+
+TEST_F(SnapshotFixture, a_construction_that_cannot_be_read_is_saved_back_as_it_was_read_after_a_copy_of_the_same_item) {
+    expectBaseItems(engine);
+    // given: a record of a version to come, with fields this engine doesn't
+    // know at its top and inside a part, and a construction field of another type
+    auto future = Gff::Builder()
+                      .field(Gff::Field::newCExoString("Tag", "future"))
+                      .field(Gff::Field::newStruct("Construction", Gff::Builder()
+                                                                       .type(0)
+                                                                       .field(Gff::Field::newInt("Version", 2))
+                                                                       .field(Gff::Field::newCExoString("Identity", "0123456789abcdef0123456789abcdef"))
+                                                                       .field(Gff::Field::newCExoString("Grip", "leather"))
+                                                                       .field(Gff::Field::newList("Parts", {Gff::Builder().type(0).field(Gff::Field::newResRef("Component", "lsp_emt_b")).field(Gff::Field::newInt("Angle", 30)).build()}))
+                                                                       .build()))
+                      .build();
+    auto damaged = Gff::Builder()
+                       .field(Gff::Field::newCExoString("Tag", "damaged"))
+                       .field(Gff::Field::newInt("Construction", 7))
+                       .build();
+    auto readFuture = readBack(game, *future, "tat_m17ab");
+    auto readDamaged = readBack(game, *damaged, "tat_m17ab");
+    ASSERT_TRUE(readFuture->hasUnreadableLightsaberConstruction());
+    ASSERT_TRUE(readDamaged->hasUnreadableLightsaberConstruction());
+    // the workbench's backup puts a copy of the same item in the original's place
+    auto container = game.newPlaceable();
+    container->addItem(game.newItemClone(*readFuture, ItemCopy::SameItem));
+    container->addItem(game.newItemClone(*readDamaged, ItemCopy::SameItem));
+    TestGameModule::addSnapshotObject(*area, container);
+
+    // when: saved, read and saved again
+    auto saved = ModuleSnapshotBuilder(game, "tat_m17ab").build();
+    ASSERT_TRUE(saved) << saved.message;
+    auto containerRecord = recordById(*saved.snapshot->git, "Placeable List", container->id());
+    ASSERT_TRUE(containerRecord);
+    auto again = game.newPlaceable();
+    again->addItem(readBack(game, *recordByTag(containerRecord->getList("ItemList"), "future"), "tat_m17ab"));
+    again->addItem(readBack(game, *recordByTag(containerRecord->getList("ItemList"), "damaged"), "tat_m17ab"));
+    TestGameModule::addSnapshotObject(*area, again);
+    auto resaved = ModuleSnapshotBuilder(game, "tat_m17ab").build();
+    ASSERT_TRUE(resaved) << resaved.message;
+    auto againRecord = recordById(*resaved.snapshot->git, "Placeable List", again->id());
+    ASSERT_TRUE(againRecord);
+
+    // then: both records come back exactly as they were, unknown fields and all
+    for (const auto &records : {containerRecord, againRecord}) {
+        auto construction = recordByTag(records->getList("ItemList"), "future")->findStruct("Construction");
+        ASSERT_TRUE(construction);
+        EXPECT_EQ(2, construction->getInt("Version"));
+        EXPECT_EQ("0123456789abcdef0123456789abcdef", construction->getString("Identity"));
+        EXPECT_EQ("leather", construction->getString("Grip"));
+        const auto parts = construction->getList("Parts");
+        ASSERT_EQ(1u, parts.size());
+        EXPECT_EQ("lsp_emt_b", parts.front()->getString("Component"));
+        EXPECT_EQ(30, parts.front()->getInt("Angle"));
+        EXPECT_EQ(7, recordByTag(records->getList("ItemList"), "damaged")->getInt("Construction"));
+    }
+}

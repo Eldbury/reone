@@ -274,6 +274,15 @@ public:
 
     SceneNode *getAttachment(const std::string &parentName);
 
+    /**
+     * Whether this model's blended meshes write their depth before they are blended (on by
+     * default; see MeshSceneNode::writesBlendedDepth). A model opts out explicitly when its blended
+     * meshes only darken or tint what is behind them, such as a soft contact-shadow decal: with
+     * depth written first, what lies beneath the decal would be hidden.
+     */
+    bool blendedDepth() const { return _blendedDepth; }
+    void setBlendedDepth(bool written) { _blendedDepth = written; }
+
     /** A whole-object fade applied over every mesh alpha, attachments included. */
     float fadeAlpha() const { return _fadeAlpha; }
     /** Sets the whole-object fade of this model and its attached models. */
@@ -358,6 +367,7 @@ private:
     // END Head look-at
 
     float _fadeAlpha {1.0f};
+    bool _blendedDepth {true};
     std::optional<glm::vec3> _hiliteColor;
     ForceSightStyle _forceSightStyle {ForceSightStyle::Grey};
     glm::vec4 _forceGlowColor {0.0f};

@@ -191,3 +191,44 @@ TEST(MeshSceneNode, should_propagate_runtime_texture_to_every_mesh_of_a_model) {
     EXPECT_TRUE(fixture.meshNode("torso_g").shouldRender());
     EXPECT_TRUE(fixture.meshNode("head_g").shouldRender());
 }
+
+TEST(MeshSceneNode, should_write_blended_depth_for_a_blended_mesh_unless_its_model_opts_out) {
+    // given: a mesh whose diffuse texture has an alpha channel and no env or bump map: blended
+    MeshFixture fixture;
+    fixture.texture->clear(1, 1, PixelFormat::RGBA8);
+    fixture.addMesh(1, "shadow", "lsp_enc_shadow");
+    fixture.build();
+    auto &mesh = fixture.meshNode("shadow");
+    const bool blended = mesh.isTransparent();
+    const bool byDefault = mesh.writesBlendedDepth();
+
+    // when: its model opts out, as a contact-shadow decal does
+    fixture.node->setBlendedDepth(false);
+    const bool optedOut = mesh.writesBlendedDepth();
+    const bool stillBlended = mesh.isTransparent();
+    fixture.node->setBlendedDepth(true);
+    const bool optedBackIn = mesh.writesBlendedDepth();
+
+    // then: blended meshes keep writing depth first (#420) unless their model opts out; the opt-out
+    // changes nothing else
+    EXPECT_TRUE(blended);
+    EXPECT_TRUE(byDefault);
+    EXPECT_FALSE(optedOut);
+    EXPECT_TRUE(stillBlended);
+    EXPECT_TRUE(optedBackIn);
+}
+
+TEST(MeshSceneNode, should_not_write_blended_depth_for_an_opaque_mesh_whatever_its_model) {
+    // given: a mesh whose diffuse texture has no alpha channel: opaque
+    MeshFixture fixture;
+    fixture.texture->clear(1, 1, PixelFormat::RGB8);
+    fixture.addMesh(1, "plate", "some_texture");
+    fixture.build();
+    auto &mesh = fixture.meshNode("plate");
+
+    // when / then
+    EXPECT_FALSE(mesh.isTransparent());
+    EXPECT_FALSE(mesh.writesBlendedDepth());
+    fixture.node->setBlendedDepth(false);
+    EXPECT_FALSE(mesh.writesBlendedDepth());
+}

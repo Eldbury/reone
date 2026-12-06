@@ -118,6 +118,8 @@ class GameGUI;
 class HUD;
 class InGameMenu;
 class LabStationPanel;
+class LightsaberBenchTool;
+class LightsaberWorkbench;
 class LoadingScreen;
 class MainMenu;
 class Map;
@@ -131,6 +133,8 @@ class StoreGUI;
 class UpgradeSelectionGUI;
 
 struct UpgradeScreenRequest;
+
+enum class ItemCopy;
 
 /**
  * Temporary death recovery's millisecond counters, independent of world simulation.
@@ -1375,7 +1379,8 @@ public:
         const SerializedIdentityContext &identityContext);
     std::shared_ptr<Item> newItem(const resource::Gff &gff, const SerializedIdentityContext &identityContext);
     std::shared_ptr<Item> newItemFromBlueprint(const std::string &resRef);
-    std::shared_ptr<Item> newItemClone(const Item &source);
+    /** A new item made as a copy of \p source, the same item or another one made like it as \p copy says. */
+    std::shared_ptr<Item> newItemClone(const Item &source, ItemCopy copy);
 
     inline std::shared_ptr<Area> newArea(std::string sceneName = kSceneMain) {
         return newObject<Area>(std::move(sceneName), *this, _services);
@@ -2408,6 +2413,10 @@ private:
     /** Where the system cursor is to be moved, until the driver takes it. */
     std::optional<glm::ivec2> _pointerWarp;
     bool _showImGui {false};
+    /** DEVELOPMENT ONLY: the lightsaber construction window, made when the developer console first opens it. */
+    std::unique_ptr<LightsaberBenchTool> _lightsaberBench;
+    /** DEVELOPMENT ONLY: the workbench prototype, made when its console command first runs. */
+    std::unique_ptr<LightsaberWorkbench> _lightsaberWorkbench;
 
     static constexpr uint32_t kFirstRuntimeObjectId = 2; // ids 0 and 1 are reserved
     uint32_t _nextObjectId {kFirstRuntimeObjectId};

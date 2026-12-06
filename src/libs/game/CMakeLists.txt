@@ -310,6 +310,11 @@ set(GAME_HEADERS
     ${GAME_INCLUDE_DIR}/journal.h
     ${GAME_INCLUDE_DIR}/statussummary.h
     ${GAME_INCLUDE_DIR}/location.h
+    ${GAME_INCLUDE_DIR}/lightsaberassembly.h
+    ${GAME_INCLUDE_DIR}/lightsaberbenchtool.h
+    ${GAME_INCLUDE_DIR}/lightsaberpresentationeditor.h
+    ${GAME_INCLUDE_DIR}/lightsaberworkbench.h
+    ${GAME_INCLUDE_DIR}/lightsaberwork.h
     ${GAME_INCLUDE_DIR}/listenpattern.h
     ${GAME_INCLUDE_DIR}/messagelog.h
     ${GAME_INCLUDE_DIR}/minigame.h
@@ -479,6 +484,12 @@ set(GAME_SOURCES
     ${GAME_SOURCE_DIR}/gui/store.cpp
     ${GAME_SOURCE_DIR}/journal.cpp
     ${GAME_SOURCE_DIR}/statussummary.cpp
+    ${GAME_SOURCE_DIR}/lightsaberassembly.cpp
+    ${GAME_SOURCE_DIR}/lightsaberbenchtool.cpp
+    ${GAME_SOURCE_DIR}/lightsaberpresentation.cpp
+    ${GAME_SOURCE_DIR}/lightsaberpresentationeditor.cpp
+    ${GAME_SOURCE_DIR}/lightsaberworkbench.cpp
+    ${GAME_SOURCE_DIR}/lightsaberwork.cpp
     ${GAME_SOURCE_DIR}/listenpattern.cpp
     ${GAME_SOURCE_DIR}/messagelog.cpp
     ${GAME_SOURCE_DIR}/minigame.cpp
@@ -540,6 +551,14 @@ set_target_properties(game PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DI
 set_target_properties(game PROPERTIES DEBUG_POSTFIX "d")
 target_precompile_headers(game PRIVATE ${CMAKE_SOURCE_DIR}/src/pch.h)
 target_link_libraries(game PRIVATE gui scene resource movie graphics audio script system imgui)
+target_link_libraries(game PRIVATE ${Boost_JSON_LIBRARY})
+
+# The lightsaber workbench's presentation editor (Rearrange): a developer's authoring tool, made only in
+# developer mode. Off, it is not built and the workbench has none; nothing of the crafting depends on it.
+option(REONE_LIGHTSABER_PRESENTATION_EDITOR "build the lightsaber workbench's presentation editor (developer mode only)" ON)
+if(REONE_LIGHTSABER_PRESENTATION_EDITOR)
+    target_compile_definitions(game PRIVATE REONE_LIGHTSABER_PRESENTATION_EDITOR)
+endif()
 
 if(MSVC)
     target_compile_options(game PRIVATE /bigobj)

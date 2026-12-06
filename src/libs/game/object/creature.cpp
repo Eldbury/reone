@@ -3271,6 +3271,10 @@ static std::optional<std::reference_wrapper<const StatePose>> findStatePose(int 
     return std::nullopt;
 }
 
+void Creature::refreshEquipment() {
+    updateEquipmentPresentation();
+}
+
 void Creature::updateModelAnimation() {
     // A world-space animation of an animated cutscene holds the creature.
     if (holdsCutsceneAnimation()) {
@@ -11319,29 +11323,21 @@ void Creature::finalizeModel(ModelSceneNode &body) {
 
     // Right weapon
 
-    std::string rightWeaponModelName(getWeaponModelName(InventorySlots::rightWeapon));
-    if (!rightWeaponModelName.empty()) {
-        std::shared_ptr<Model> weaponModel(_services.resource.models.get(rightWeaponModelName));
-        if (weaponModel) {
-            std::shared_ptr<ModelSceneNode> weaponSceneNode(sceneGraph.newModel(weaponModel, ModelUsage::Equipment));
-            body.attach(g_rightHandNode, *weaponSceneNode);
-            if (weaponModel->classification() == MdlClassification::lightsaber) {
-                weaponSceneNode->playAnimation(_combatState.active ? "powered" : "off");
-            }
+    if (auto weaponModel = getWeaponModel(InventorySlots::rightWeapon)) {
+        std::shared_ptr<ModelSceneNode> weaponSceneNode(sceneGraph.newModel(weaponModel, ModelUsage::Equipment));
+        body.attach(g_rightHandNode, *weaponSceneNode);
+        if (weaponModel->classification() == MdlClassification::lightsaber) {
+            weaponSceneNode->playAnimation(_combatState.active ? "powered" : "off");
         }
     }
 
     // Left weapon
 
-    std::string leftWeaponModelName(getWeaponModelName(InventorySlots::leftWeapon));
-    if (!leftWeaponModelName.empty()) {
-        std::shared_ptr<Model> weaponModel(_services.resource.models.get(leftWeaponModelName));
-        if (weaponModel) {
-            std::shared_ptr<ModelSceneNode> weaponSceneNode(sceneGraph.newModel(weaponModel, ModelUsage::Equipment));
-            body.attach(g_leftHandNode, *weaponSceneNode);
-            if (weaponModel->classification() == MdlClassification::lightsaber) {
-                weaponSceneNode->playAnimation(_combatState.active ? "powered" : "off");
-            }
+    if (auto weaponModel = getWeaponModel(InventorySlots::leftWeapon)) {
+        std::shared_ptr<ModelSceneNode> weaponSceneNode(sceneGraph.newModel(weaponModel, ModelUsage::Equipment));
+        body.attach(g_leftHandNode, *weaponSceneNode);
+        if (weaponModel->classification() == MdlClassification::lightsaber) {
+            weaponSceneNode->playAnimation(_combatState.active ? "powered" : "off");
         }
     }
 
@@ -11632,13 +11628,9 @@ std::string Creature::getMaskModelName() const {
     return headItem->modelResRef(_game.itemModelGenderLetter());
 }
 
-std::string Creature::getWeaponModelName(int slot) const {
-    std::shared_ptr<Item> bodyItem(getEquippedItem(slot));
-    if (!bodyItem) {
-        return "";
-    }
-
-    return bodyItem->modelResRef(_game.itemModelGenderLetter());
+std::shared_ptr<Model> Creature::getWeaponModel(int slot) const {
+    auto weapon = getEquippedItem(slot);
+    return weapon ? weapon->model(_game.itemModelGenderLetter()) : nullptr;
 }
 
 void Creature::deserialize(

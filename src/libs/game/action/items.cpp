@@ -110,7 +110,7 @@ void GiveItemAction::execute(std::shared_ptr<Action> self, Object &actor, float 
     }
     std::shared_ptr<Item> split;
     if (_count > 0 && _count < _item->stackSize()) {
-        split = _game.newItemClone(*_item);
+        split = _game.newItemClone(*_item, ItemCopy::AnotherItem);
         split->setStackSize(_count);
         split->keepMarksOf(*_item);
         _item->setStackSize(_item->stackSize() - _count);

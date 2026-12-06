@@ -254,6 +254,10 @@ bool MeshSceneNode::writesBlendedDepth() const {
     if (_sceneGraph.isForceSightEnabled() && _model.forceSightStyle() != ModelSceneNode::ForceSightStyle::Grey) {
         return false;
     }
+    // A model may opt out (ModelSceneNode::setBlendedDepth): its blended meshes then hide nothing.
+    if (!_model.blendedDepth()) {
+        return false;
+    }
     return isTransparent() && _nodeTextures.diffuse->features().blending != Texture::Blending::Additive;
 }
 

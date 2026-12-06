@@ -24,7 +24,24 @@ namespace reone {
 namespace graphics {
 
 class Animation;
+class Model;
 class ModelNode;
+
+/**
+ * A model hung from a node of a composed model (see Model::compose). Its node
+ * \p mount, or its root when no mount is named, takes the place given by
+ * \p position and \p orientation in the frame of the node it hangs from.
+ */
+struct ModelPart {
+    /** The part's name, unique among the parts: its nodes are named after it. */
+    std::string name;
+    std::shared_ptr<Model> model;
+    /** The node it hangs from: one of the base's, or an earlier part's by its composed name. */
+    std::string parentNode;
+    std::string mount;
+    glm::vec3 position {0.0f};
+    glm::quat orientation {1.0f, 0.0f, 0.0f, 0.0f};
+};
 
 class Model : boost::noncopyable {
 public:
@@ -35,6 +52,50 @@ public:
         std::vector<std::shared_ptr<Animation>> animations,
         std::string superModelName,
         float animationScale);
+
+    /**
+     * A new model of \p base with \p parts hung from its nodes, in order, and
+     * the meshes of \p meshlessNodes left out, those nodes keeping their place.
+     *
+     * The base's nodes keep their names and numbers, so its animations play on
+     * the composition as they play on the base and move none of the parts. A
+     * part's nodes are numbered after the base's, and each is named after its
+     * part: the part's name, an underscore and the node's own name. Meshes,
+     * lights and emitters are shared with the source models, which are left as
+     * they are. The composition takes the base's classification, supermodel and
+     * animation scale.
+     *
+     * Nodes are found by name, so a composition whose node names would repeat
+     * is refused, as is a part hung from or mounted by a node that does not
+     * exist. A part whose meshes are skinned is not hung: its bones are
+     * numbered in its own model.
+     */
+    static std::shared_ptr<Model> compose(
+        std::string name,
+        const Model &base,
+        const std::vector<ModelPart> &parts,
+        const std::set<std::string> &meshlessNodes);
+
+    /**
+     * A new model of one closed ring about +Z, \p sides flat sides round,
+     * from a regular polygon \p bottomDiameter across its corners at the
+     * origin to one \p topDiameter across at \p length up, each with a
+     * corner on +X, so that its corners meet those of any ring made or
+     * modelled alike. Its ends are closed; with a \p boreDiameter (across
+     * the corners of a bore of as many sides, corner on +X) it is a tube
+     * instead, open from end to end, its ends annular. It has a "bottom"
+     * node at the origin and a "top" node at its upper end, and is drawn
+     * with texture \p texture. None when it has fewer than three sides or no
+     * size, or a bore as wide as either end.
+     */
+    static std::shared_ptr<Model> ringTransition(
+        std::string name,
+        int sides,
+        float topDiameter,
+        float bottomDiameter,
+        float length,
+        std::string texture,
+        float boreDiameter = 0.0f);
 
     void init();
 

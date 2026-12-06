@@ -1121,6 +1121,10 @@ void ModuleSnapshotBuilder::normalizeEventReferences(
     }
 }
 
+std::shared_ptr<Gff> ModuleSnapshotBuilder::writeDetachedItem(const Item &item) const {
+    return writeItem(item, 0, std::nullopt);
+}
+
 std::shared_ptr<Gff> ModuleSnapshotBuilder::writeItem(
     const Item &item, uint32_t structType,
     std::optional<uint32_t> serializedId,
@@ -1194,6 +1198,39 @@ std::shared_ptr<Gff> ModuleSnapshotBuilder::writeItem(
     put(*result, Gff::Field::newByte("Pickpocketable", item._pickpocketable));
     put(*result, Gff::Field::newByte("NonEquippable", item._nonEquippable));
     put(*result, Gff::Field::newByte("NewItem", item._newlyAcquired));
+    // A lightsaber built from parts saves how it was built, its identity
+    // included. One whose record could not be read writes that record back
+    // exactly as it was read. Any other item writes none and keeps what its
+    // record held.
+    if (const auto &unreadable = item._unreadableLightsaberConstruction; unreadable && !item._lightsaberConstruction) {
+        put(*result, unreadable->field->fields().front().deepCopy());
+    }
+    if (const auto &construction = item._lightsaberConstruction) {
+        std::vector<std::shared_ptr<Gff>> parts;
+        for (const auto &part : construction->parts) {
+            Gff::Builder entry;
+            entry.type(0)
+                .field(Gff::Field::newResRef("Component", part.component))
+                .field(Gff::Field::newInt("Parent", part.parent.value_or(-1)))
+                .field(Gff::Field::newCExoString("Socket", part.socket));
+            // A fitting on its parent's surface says where; no other part has these.
+            if (part.socket == "surface") {
+                entry.field(Gff::Field::newFloat("Along", part.along)).field(Gff::Field::newFloat("Turn", part.turn));
+            }
+            parts.push_back(entry.build());
+        }
+        Gff::Builder record;
+        record.type(0)
+            .field(Gff::Field::newInt("Version", LightsaberConstruction::kVersion))
+            .field(Gff::Field::newCExoString("Identity", construction->identity))
+            .field(Gff::Field::newResRef("Crystal", construction->crystal))
+            .field(Gff::Field::newList("Parts", std::move(parts)));
+        // The installed crystal goes with the lightsaber, as it was taken.
+        if (construction->crystalItem) {
+            record.field(Gff::Field::newStruct("CrystalItem", construction->crystalItem->deepCopy()));
+        }
+        put(*result, Gff::Field::newStruct("Construction", record.build()));
+    }
     std::vector<std::shared_ptr<Gff>> properties;
     for (const auto &property : item._properties) {
         Gff::Builder record;
@@ -1212,6 +1249,10 @@ std::shared_ptr<Gff> ModuleSnapshotBuilder::writeItem(
             .field(Gff::Field::newDword("UsedTime", property.usedTime));
         if (_game.isTSL()) {
             record.field(Gff::Field::newWord("PropUpgrade", property.upgradeMark));
+        }
+        // Only a built lightsaber's colour marks its properties.
+        if (!property.colourTemplate.empty()) {
+            record.field(Gff::Field::newResRef("ColourTemplate", property.colourTemplate));
         }
         properties.push_back(record.build());
     }

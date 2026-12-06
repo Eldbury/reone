@@ -515,7 +515,7 @@ void StoreGUI::sell(const std::shared_ptr<Item> &item) {
     _game.party().giveGold(price);
     std::shared_ptr<Item> sold = item;
     if (item->stackSize() > 1) {
-        sold = _game.newItemClone(*item);
+        sold = _game.newItemClone(*item, ItemCopy::AnotherItem);
         sold->setStackSize(1);
         sold->keepMarksOf(*item);
         item->setStackSize(item->stackSize() - 1);

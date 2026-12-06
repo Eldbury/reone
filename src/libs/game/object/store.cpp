@@ -251,7 +251,7 @@ void Store::sellItem(const std::shared_ptr<Item> &item, const std::shared_ptr<Cr
     auto sold = item;
     if (item->isInfinite() || item->stackSize() > 1) {
         // The one sold is never infinite.
-        sold = _game.newItemClone(*item);
+        sold = _game.newItemClone(*item, ItemCopy::AnotherItem);
         sold->keepMarksOf(*item);
         sold->setInfinite(false);
         sold->setStackSize(1);

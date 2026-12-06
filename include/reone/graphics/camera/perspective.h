@@ -32,13 +32,20 @@ public:
     float fovy() const { return _fovy; }
     float aspect() const { return _aspect; }
 
-    void setProjection(float fovy, float aspect, float zNear, float zFar) {
+    /**
+     * \p shift moves the picture across the screen, in normalised device units, without turning
+     * the camera (a lens shift): what the camera looks at stays where it turns about.
+     */
+    void setProjection(float fovy, float aspect, float zNear, float zFar, glm::vec2 shift = glm::vec2(0.0f)) {
         _fovy = fovy;
         _aspect = aspect;
         _zNear = zNear;
         _zFar = zFar;
 
-        Camera::setProjection(glm::perspective(fovy, aspect, zNear, zFar));
+        glm::mat4 projection = glm::perspective(fovy, aspect, zNear, zFar);
+        projection[2][0] = -shift.x;
+        projection[2][1] = -shift.y;
+        Camera::setProjection(projection);
     }
 
 private:

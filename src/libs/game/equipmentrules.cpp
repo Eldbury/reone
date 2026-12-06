@@ -605,7 +605,7 @@ std::shared_ptr<Item> takeEquipmentCandidate(
         return item;
     }
 
-    auto split = game.newItemClone(*item);
+    auto split = game.newItemClone(*item, ItemCopy::AnotherItem);
     split->setStackSize(1);
     split->keepMarksOf(*item);
     return split;

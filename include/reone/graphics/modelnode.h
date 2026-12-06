@@ -239,6 +239,9 @@ public:
     KeyframeTrackMap<float> &floatTracks() { return _floatTracks; }
     KeyframeTrackMap<glm::vec3> &vectorTracks() { return _vectorTracks; }
     KeyframeTrackMap<glm::quat> &quaternionTracks() { return _quaternionTracks; }
+    const KeyframeTrackMap<float> &floatTracks() const { return _floatTracks; }
+    const KeyframeTrackMap<glm::vec3> &vectorTracks() const { return _vectorTracks; }
+    const KeyframeTrackMap<glm::quat> &quaternionTracks() const { return _quaternionTracks; }
 
     // END Keyframe Tracks
 

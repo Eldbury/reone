@@ -192,6 +192,7 @@ public:
     ~MockModels() override;
 
     MOCK_METHOD(std::shared_ptr<graphics::Model>, get, (const std::string &resRef), (override));
+    MOCK_METHOD(std::shared_ptr<graphics::Model>, compose, (const ModelComposition &composition), (override));
 };
 
 class MockTextures : public ITextures, boost::noncopyable {

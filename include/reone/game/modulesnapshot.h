@@ -105,6 +105,13 @@ public:
 
     ModuleSnapshotResult build() const noexcept;
 
+    /**
+     * The record of \p item on its own, outside any module and without an
+     * ObjectId: all of its state, as an inventory would save it, to be made
+     * into the same item again (Game::newOwnedItem).
+     */
+    std::shared_ptr<resource::Gff> writeDetachedItem(const Item &item) const;
+
 private:
     /** The struct type of a player list entry. */
     static constexpr uint32_t kPlayerEntryStructType = 0xbead;

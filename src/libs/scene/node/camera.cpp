@@ -50,9 +50,9 @@ void CameraSceneNode::setOrthographicProjection(float left, float right, float b
     _camera = std::move(camera);
 }
 
-void CameraSceneNode::setPerspectiveProjection(float fovy, float aspect, float zNear, float zFar) {
+void CameraSceneNode::setPerspectiveProjection(float fovy, float aspect, float zNear, float zFar, glm::vec2 shift) {
     auto camera = std::make_shared<PerspectiveCamera>();
-    camera->setProjection(fovy, aspect, zNear, zFar);
+    camera->setProjection(fovy, aspect, zNear, zFar, shift);
     camera->setView(_absTransformInv);
     _camera = std::move(camera);
 }

@@ -87,6 +87,12 @@ struct Projectiles::ActiveProjectile {
     SavedProjectile saved;
     std::shared_ptr<scene::ModelSceneNode> model;
     std::shared_ptr<scene::ModelSceneNode> flash;
+    /**
+     * A thrown lightsaber's model, taken from the lightsaber as it is thrown,
+     * or as its flight first shows after a load, and kept to the end of the
+     * flight whatever becomes of the lightsaber.
+     */
+    std::shared_ptr<graphics::Model> thrownModel;
     /** The sound looping above the projectile until it first arrives. */
     std::shared_ptr<audio::AudioSource> flightSound;
     ~ActiveProjectile() {
@@ -344,12 +350,6 @@ void Projectiles::launchLightsaberThrow(Creature &caster, const EffectInstance &
         return;
     }
     const float rate = totalDistance / (spell->castTime * 1000.0f) * 2000.0f;
-    std::string modelName = caster.getWeaponModelName(InventorySlots::rightWeapon);
-    auto body = std::dynamic_pointer_cast<scene::ModelSceneNode>(caster.sceneNode());
-    if (body)
-        if (auto *model = dynamic_cast<scene::ModelSceneNode *>(body->getAttachment("rhand"))) {
-            modelName = model->model().name();
-        }
     const int dice = lightsaberThrowDice(caster.getSpellLevel(false));
     uint32_t deadline = 0;
     for (size_t index = 1; index < objects.size(); ++index) {
@@ -359,6 +359,7 @@ void Projectiles::launchLightsaberThrow(Creature &caster, const EffectInstance &
         auto sourceRef = referenceTo(*source, game);
         auto targetRef = referenceTo(*target, game);
         auto active = std::make_shared<ActiveProjectile>();
+        active->thrownModel = weapon->model(game.itemModelGenderLetter());
         auto &route = active->saved;
         route.id = _nextPresentationId++;
         route.kind = ProjectileKind::LightsaberRoute;
@@ -366,7 +367,6 @@ void Projectiles::launchLightsaberThrow(Creature &caster, const EffectInstance &
         route.weapon = referenceTo(*weapon, game);
         route.spellId = static_cast<int>(spell->type);
         route.path = 1;
-        route.model = modelName;
         route.travelRate = rate;
         route.activationDelay = deadline / 1000.0f;
         route.released = deadline == 0;
@@ -418,10 +418,22 @@ void Projectiles::attachPresentation(ActiveProjectile &active, Game &game, Servi
     // shown while its thrower is not perceived.
     if (((state.kind == ProjectileKind::LightsaberRoute || state.kind == ProjectileKind::Spell) && !state.released) ||
         active.model || !body ||
-        (state.kind == ProjectileKind::LightsaberRoute && !caster->isPresent()) || state.model.empty()) {
+        (state.kind == ProjectileKind::LightsaberRoute && !caster->isPresent())) {
         return;
     }
-    auto resource = services.resource.models.get(state.model);
+    // A thrown lightsaber flies in the model of the lightsaber thrown, as the
+    // hand holding it shows it; any other projectile in its own model.
+    std::shared_ptr<graphics::Model> resource;
+    if (state.kind == ProjectileKind::LightsaberRoute) {
+        if (!active.thrownModel) {
+            if (auto weapon = std::dynamic_pointer_cast<Item>(state.weapon.boundObject())) {
+                active.thrownModel = weapon->model(game.itemModelGenderLetter());
+            }
+        }
+        resource = active.thrownModel;
+    } else if (!state.model.empty()) {
+        resource = services.resource.models.get(state.model);
+    }
     if (!resource) {
         return;
     }

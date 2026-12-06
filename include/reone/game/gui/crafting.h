@@ -39,6 +39,7 @@ namespace reone {
 
 namespace graphics {
 
+class Model;
 class Texture;
 
 }
@@ -785,7 +786,7 @@ private:
     /** Takes the shown item out of its 3D view. */
     void removeShownItem();
     /** The model the 3D view shows the item in. */
-    std::string viewedModelName() const;
+    std::shared_ptr<graphics::Model> viewedModel() const;
     /** Describes a slot and what it holds. */
     void describeSlot(int slot);
     /** KotOR installs or removes a weapon's or armour's upgrade at a click; everything else lists the slot's choices. */
@@ -798,6 +799,12 @@ private:
     void pick(int entry);
     /** Replaces the lightsaber with the template of an upcrystals.2da row's colour, keeping its upgrades. */
     void swapLightsaber(int crystalRow);
+    /** Sets an upcrystals.2da row's crystal in a lightsaber built from parts, in place; false when it can't. */
+    bool recolourLightsaber(int row);
+    /** The template of an upcrystals.2da row's colour for the item's type, only shown; none when it doesn't load. */
+    std::shared_ptr<Item> colourTemplate(int row) const;
+    /** Whether the built lightsaber's properties show what its colour contributed. */
+    bool knowsColourContribution() const;
     /** The item ceases to exist, leaving the holder it was upgraded in. */
     void destroyItem();
     /** Takes one upgrade off a party stack. */
@@ -939,6 +946,8 @@ private:
     OpenPanel _openPanel {OpenPanel::None};
     /** Where the item being upgraded was. */
     Origin _origin;
+    /** A script's item refused as the workbench opened, its refusal still to be told. */
+    bool _unreadableRefusalPending {false};
 
     /** The creature the script named, whose Repair and inventory creation uses. */
     RuntimeObjectRef<Creature> _character;

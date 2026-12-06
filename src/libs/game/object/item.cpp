@@ -20,15 +20,22 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <iomanip>
+#include <iterator>
 #include <limits>
+#include <random>
+#include <sstream>
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include "reone/audio/di/services.h"
 #include "reone/audio/mixer.h"
 #include "reone/game/combattables.h"
 #include "reone/game/di/services.h"
 #include "reone/game/game.h"
+#include "reone/game/lightsaberassembly.h"
+#include "reone/game/object/creature.h"
 #include "reone/game/object/placeable.h"
 #include "reone/game/party.h"
 #include "reone/game/twodautil.h"
@@ -43,6 +50,7 @@
 #include "reone/resource/resources.h"
 #include "reone/resource/resref.h"
 #include "reone/resource/strings.h"
+#include "reone/system/logutil.h"
 
 using namespace reone::audio;
 using namespace reone::graphics;
@@ -124,13 +132,106 @@ void Item::setUpgradeInstalled(int row, bool installed) {
     }
 }
 
-std::string Item::modelResRef(std::optional<char> genderLetter) const {
-    auto resRef = boost::to_lower_copy(_itemClass);
-    if (_genderSpecific && genderLetter) {
+namespace {
+
+// The model of an item of a class and variation, the gender letter between
+// them for a base item whose models differ by gender, cut to the length of a
+// resource name.
+std::string modelOf(const std::string &itemClass, bool genderSpecific, int variation, std::optional<char> genderLetter) {
+    auto resRef = boost::to_lower_copy(itemClass);
+    if (genderSpecific && genderLetter) {
         resRef += '_';
         resRef += *genderLetter;
     }
-    return ResRef {resRef + str(boost::format("_%03d") % static_cast<int>(_modelVariation))}.value();
+    return ResRef {resRef + str(boost::format("_%03d") % variation)}.value();
+}
+
+// A record without a model variation gives its first model part, and with
+// neither the variation stays as it was; a variation so taken that is 0 is 1.
+void readModelVariation(const resource::Gff &gff, uint8_t &variation) {
+    if (!gff.readByte(variation, "ModelVariation")) {
+        gff.readByte(variation, "ModelPart1");
+        if (variation == 0) {
+            variation = 1;
+        }
+    }
+}
+
+} // namespace
+
+std::string Item::modelResRef(std::optional<char> genderLetter) const {
+    return modelOf(_itemClass, _genderSpecific, _modelVariation, genderLetter);
+}
+
+// The colour swap makes the lightsaber anew from the template upcrystals.2da
+// lists for the crystal and the item type; the model of an item made from
+// that template is the model the crystal gives the blade.
+std::optional<std::pair<int, int>> Item::crystalColourVariation(bool tell) const {
+    const auto &crystal = _lightsaberConstruction->crystal;
+    auto upcrystals = _services.resource.twoDas.get("upcrystals");
+    const auto colour = upcrystals ? crystalColourTemplate(*upcrystals, crystal, _itemType) : std::nullopt;
+    if (!colour) {
+        if (tell) {
+            warn("Lightsaber " + _tag + " keeps its own blade: upcrystals.2da gives crystal " + crystal + " no colour for it",
+                 LogChannel::Graphics);
+        }
+        return std::nullopt;
+    }
+    auto uti = _services.resource.gffs.get(*colour, ResType::Uti);
+    if (!uti) {
+        if (tell) {
+            warn("Lightsaber " + _tag + " keeps its own blade: crystal " + crystal + "'s colour template " + *colour + " is missing",
+                 LogChannel::Graphics);
+        }
+        return std::nullopt;
+    }
+    int32_t baseItem = _baseItem;
+    uti->readInt(baseItem, "BaseItem");
+    uint8_t variation = 1;
+    readModelVariation(*uti, variation);
+    return std::make_pair(static_cast<int>(baseItem), static_cast<int>(variation));
+}
+
+std::optional<std::string> Item::crystalBladeModelResRef(std::optional<char> genderLetter) const {
+    const auto colour = crystalColourVariation(true);
+    if (!colour) {
+        return std::nullopt;
+    }
+    auto baseItems = getRequiredTwoDA(_services.resource.twoDas, "baseitems");
+    return modelOf(baseItems->getString(colour->first, "itemclass"), baseItems->getInt(colour->first, "genderspecific") != 0,
+                   static_cast<uint8_t>(colour->second), genderLetter);
+}
+
+// A built lightsaber is drawn with its own hilt, hung on the model its crystal
+// gives the blade. One whose parts cannot be hung keeps that model, as a
+// lightsaber not built from parts would; its record is left as it is.
+std::shared_ptr<graphics::Model> Item::model(std::optional<char> genderLetter) const {
+    if (!_lightsaberConstruction) {
+        return _services.resource.models.get(modelResRef(genderLetter));
+    }
+    auto resRef = crystalBladeModelResRef(genderLetter).value_or(modelResRef(genderLetter));
+    auto model = _services.resource.models.get(resRef);
+    if (!model && resRef != modelResRef(genderLetter)) {
+        warn("Lightsaber " + _tag + " keeps its own blade: crystal " + _lightsaberConstruction->crystal + "'s model " + resRef + " is missing",
+             LogChannel::Graphics);
+        resRef = modelResRef(genderLetter);
+        model = _services.resource.models.get(resRef);
+    }
+    if (!model) {
+        return model;
+    }
+    auto catalogue = _services.resource.twoDas.get(kLightsaberPartsTable);
+    const auto assembly = assembleLightsaber(*_lightsaberConstruction, resRef, *model, catalogue.get(),
+                                             _services.resource.twoDas.get(kLightsaberSizesTable).get());
+    for (const auto &problem : assembly.problems) {
+        warn("Lightsaber " + _tag + (assembly.composition ? " is drawn as built, but " : " is drawn without its parts: ") + problem,
+             LogChannel::Graphics);
+    }
+    if (!assembly.composition) {
+        return model;
+    }
+    auto built = _services.resource.models.compose(*assembly.composition);
+    return built ? built : model;
 }
 
 bool Item::hasInstalledUpgrade() const {
@@ -248,15 +349,7 @@ void Item::deserializeAll(
     }
 
     gff.readBool(_identified, "Identified");
-    // A record without a model variation gives its first model part, and
-    // with neither the item keeps the variation it had; a variation so taken
-    // that is 0 is 1.
-    if (!gff.readByte(_modelVariation, "ModelVariation")) {
-        gff.readByte(_modelVariation, "ModelPart1");
-        if (_modelVariation == 0) {
-            _modelVariation = 1;
-        }
-    }
+    readModelVariation(gff, _modelVariation);
     // A record without either flag has it unset.
     _dropable = false;
     gff.readBool(_dropable, "Dropable");
@@ -267,9 +360,228 @@ void Item::deserializeAll(
 
     deserializeProperties(gff);
     deserializeBase(gff);
+    deserializeLightsaberConstruction(gff, identityContext);
 
     loadAmmunitionType();
     updateTransform();
+}
+
+// The identity is drawn from the system's own source of randomness, never from
+// a gameplay random stream, so making a weapon leaves the simulation as it was.
+std::string LightsaberConstruction::newIdentity() {
+    std::random_device device;
+    std::ostringstream identity;
+    identity << std::hex << std::setfill('0');
+    for (size_t digits = 0; digits < kIdentityLength; digits += 8) {
+        identity << std::setw(8) << static_cast<uint32_t>(device());
+    }
+    return identity.str();
+}
+
+void Item::constructLightsaber(std::vector<LightsaberConstruction::Part> parts, std::string crystal) {
+    _lightsaberConstruction = LightsaberConstruction {LightsaberConstruction::newIdentity(), std::move(parts), std::move(crystal)};
+    loadIcon();
+}
+
+void Item::constructLightsaberFromColour(std::vector<LightsaberConstruction::Part> parts, std::string crystal, const std::string &colourResRef) {
+    for (auto &property : _properties) {
+        property.colourTemplate = boost::to_lower_copy(colourResRef);
+    }
+    constructLightsaber(std::move(parts), boost::to_lower_copy(crystal));
+}
+
+void Item::setLightsaberCrystalItem(std::shared_ptr<const resource::Gff> record) {
+    _lightsaberConstruction->crystalItem = std::move(record);
+}
+
+void Item::setLightsaberParts(std::vector<LightsaberConstruction::Part> parts) {
+    _lightsaberConstruction->parts = std::move(parts);
+    refreshWielder();
+}
+
+void Item::setLightsaberCrystal(std::string crystal) {
+    _lightsaberConstruction->crystal = std::move(crystal);
+    loadIcon();
+    refreshWielder();
+}
+
+// A lightsaber in a hand is drawn as it now is, at once.
+void Item::refreshWielder() {
+    if (!_equipped) {
+        return;
+    }
+    if (auto wielder = _game.getObjectById<Creature>(owner())) {
+        wielder->refreshEquipment();
+    }
+}
+
+// The colour swap makes the lightsaber anew from the colour's template. Done
+// in place, only what the old colour contributed gives way to what the new one
+// does, at the head of the list, where a template's own properties stand.
+// Properties are told apart by their mark, never by their values.
+void Item::recolourLightsaber(const std::string &crystal, const Item &colour, const std::string &colourResRef, const Item *previous) {
+    std::vector<PropertyEntry> properties;
+    properties.reserve(colour._properties.size() + _properties.size());
+    for (auto entry : colour._properties) {
+        entry.colourTemplate = boost::to_lower_copy(colourResRef);
+        properties.push_back(std::move(entry));
+    }
+    std::copy_if(_properties.begin(), _properties.end(), std::back_inserter(properties), [](const PropertyEntry &property) {
+        return property.colourTemplate.empty();
+    });
+    _properties = std::move(properties);
+    _activateSpell.reset();
+    _disguiseAppearance = -1;
+    for (auto &property : _properties) {
+        notePropertyEffect(property);
+    }
+    // Its cost follows the colour, as the swap's would. Its upgrade level is
+    // the weapon's own, never the colour's: a colour of a lower level would
+    // dim its slots, one of level 0 shut it out of the workbench for good.
+    _cost = colour._cost;
+    _addCost = colour._addCost;
+    if (previous && boost::iequals(_tag, previous->_tag)) {
+        _tag = colour._tag;
+    }
+    // Its look is the new colour's: the model variation it saves, and its icon.
+    _modelVariation = colour._modelVariation;
+    _lightsaberConstruction->crystal = boost::to_lower_copy(crystal);
+    loadIcon();
+    refreshWielder();
+}
+
+bool Item::knowsColourContribution(const Item *colour) const {
+    return (colour && colour->_properties.empty()) ||
+           std::any_of(_properties.begin(), _properties.end(), [](const PropertyEntry &property) {
+               return !property.colourTemplate.empty();
+           });
+}
+
+namespace {
+
+// The first field of the label, as Gff looks fields up, when it is of the type.
+const resource::Gff::Field *fieldOfType(const resource::Gff &gff, std::string_view label, resource::Gff::FieldType type) {
+    const auto &fields = gff.fields();
+    auto field = std::find_if(fields.begin(), fields.end(), [&](const auto &f) { return f.label == label; });
+    return field != fields.end() && field->type == type ? &*field : nullptr;
+}
+
+bool isIdentity(const std::string &identity) {
+    return identity.size() == LightsaberConstruction::kIdentityLength &&
+           std::all_of(identity.begin(), identity.end(), [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+
+// A version 1 construction: Version 1, its Identity (in saved state), its
+// Crystal and its Parts in order, each a Component, the Parent part it hangs
+// from (-1 for the first, which hangs from none) and the parent's Socket.
+// Every field has its type; nothing is guessed.
+std::optional<std::string> readLightsaberConstruction(const resource::Gff &record, bool saved, LightsaberConstruction &construction) {
+    using FieldType = resource::Gff::FieldType;
+    const auto *version = fieldOfType(record, "Version", FieldType::Int);
+    if (!version || version->intValue != LightsaberConstruction::kVersion) {
+        return std::string("no version 1");
+    }
+    if (saved) {
+        const auto *identity = fieldOfType(record, "Identity", FieldType::CExoString);
+        if (!identity || !isIdentity(identity->strValue)) {
+            return std::string("no identity");
+        }
+        construction.identity = identity->strValue;
+    } else {
+        construction.identity = LightsaberConstruction::newIdentity();
+    }
+    const auto *crystal = fieldOfType(record, "Crystal", FieldType::ResRef);
+    if (!crystal || crystal->strValue.empty()) {
+        return std::string("no crystal");
+    }
+    construction.crystal = boost::to_lower_copy(crystal->strValue);
+    // The installed crystal item is a physical thing: it is always kept, and
+    // saved again, whatever the record says. One that is not the crystal the
+    // record names is told; it is the one that comes back out.
+    if (const auto *crystalItem = fieldOfType(record, "CrystalItem", FieldType::Struct); crystalItem && !crystalItem->children.empty()) {
+        const auto &item = *crystalItem->children.front();
+        construction.crystalItem = item.deepCopy();
+        if (!boost::iequals(item.getString("Tag"), construction.crystal)) {
+            warn("Inconsistent lightsaber construction " + construction.identity + ": it names crystal " + construction.crystal +
+                     " but holds crystal item " + item.getString("Tag") + "; both are kept, and the item held is what a crystal change gives back",
+                 LogChannel::Global);
+        }
+    }
+    const auto *parts = fieldOfType(record, "Parts", FieldType::List);
+    if (!parts || parts->children.empty()) {
+        return std::string("no parts");
+    }
+    for (size_t index = 0; index < parts->children.size(); ++index) {
+        const auto &entry = *parts->children[index];
+        const auto *component = fieldOfType(entry, "Component", FieldType::ResRef);
+        const auto *parent = fieldOfType(entry, "Parent", FieldType::Int);
+        const auto *socket = fieldOfType(entry, "Socket", FieldType::CExoString);
+        if (!component || component->strValue.empty() || !parent || !socket) {
+            return "part " + std::to_string(index) + " incomplete";
+        }
+        LightsaberConstruction::Part part;
+        part.component = boost::to_lower_copy(component->strValue);
+        if (index == 0) {
+            if (parent->intValue != -1 || !socket->strValue.empty()) {
+                return std::string("first part hangs from another");
+            }
+        } else {
+            if (parent->intValue < 0 || parent->intValue >= static_cast<int>(index) || socket->strValue.empty()) {
+                return "part " + std::to_string(index) + " hangs from no earlier part";
+            }
+            part.parent = parent->intValue;
+            part.socket = socket->strValue;
+            // A fitting on its parent's surface: where along it and which way round.
+            if (const auto *along = fieldOfType(entry, "Along", FieldType::Float)) {
+                part.along = along->floatValue;
+            }
+            if (const auto *turn = fieldOfType(entry, "Turn", FieldType::Float)) {
+                part.turn = turn->floatValue;
+            }
+        }
+        construction.parts.push_back(std::move(part));
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+void Item::deserializeLightsaberConstruction(const resource::Gff &gff, const SerializedIdentityContext &identityContext) {
+    if (!gff.has("Construction")) {
+        return;
+    }
+    const auto *field = fieldOfType(gff, "Construction", resource::Gff::FieldType::Struct);
+    LightsaberConstruction construction;
+    std::optional<std::string> fault;
+    if (!field || field->children.empty()) {
+        fault = "not a record";
+    } else {
+        fault = readLightsaberConstruction(*field->children.front(), identityContext.isSerializedState(), construction);
+    }
+    if (fault) {
+        warn("Item " + _tag + " has a lightsaber construction that cannot be read (" + *fault +
+                 "); the item is used without it, the record is kept as it is, and the item cannot be modified",
+             LogChannel::Global);
+        _lightsaberConstruction.reset();
+        // The record goes back exactly as it was read, whatever it holds.
+        for (const auto &read : gff.fields()) {
+            if (read.label == "Construction") {
+                _unreadableLightsaberConstruction = UnreadableLightsaberConstruction {
+                    resource::Gff::Builder().field(read.deepCopy()).build(), *fault};
+            }
+        }
+        return;
+    }
+    _lightsaberConstruction = std::move(construction);
+    _unreadableLightsaberConstruction.reset();
+    // Read after the icon: a built lightsaber's icon is its crystal's colour's.
+    loadIcon();
+}
+
+std::string Item::unreadableLightsaberConstructionFault() const {
+    return _unreadableLightsaberConstruction ? _unreadableLightsaberConstruction->fault : "";
 }
 
 void Item::deserializeProperties(const resource::Gff &gff) {
@@ -295,34 +607,41 @@ void Item::deserializeProperties(const resource::Gff &gff) {
         if (_game.isTSL()) {
             prop->readWord(entry.upgradeMark, "PropUpgrade");
         }
+        if (prop->readResRef(entry.colourTemplate, "ColourTemplate")) {
+            boost::to_lower(entry.colourTemplate);
+        }
         prop->readBool(entry.usable, "Useable");
         prop->readDword(entry.usedDay, "UsedDay");
         prop->readDword(entry.usedTime, "UsedTime");
 
         if (prop->readWord(entry.propertyName, "PropertyName")) {
-            switch (entry.type()) {
-            case ItemProperty::ActivateItem: {
-                _activateSpell = static_cast<SpellType>(entry.subtype);
-
-                // A property without a record of its uses is usable, and one
-                // used so many times a day has them all.
-                if (!entry.usesPerDay) {
-                    entry.usable = true;
-                    if (isDailyUse(entry.costValue)) {
-                        entry.usesPerDay = entry.costValue - kOneUsePerDay + 1;
-                    }
-                }
-                break;
-            }
-            case ItemProperty::Disguise:
-                _disguiseAppearance = entry.subtype;
-                break;
-            default:
-                break;
-            }
+            notePropertyEffect(entry);
         }
 
         _properties.push_back(entry);
+    }
+}
+
+void Item::notePropertyEffect(PropertyEntry &entry) {
+    switch (entry.type()) {
+    case ItemProperty::ActivateItem: {
+        _activateSpell = static_cast<SpellType>(entry.subtype);
+
+        // A property without a record of its uses is usable, and one
+        // used so many times a day has them all.
+        if (!entry.usesPerDay) {
+            entry.usable = true;
+            if (isDailyUse(entry.costValue)) {
+                entry.usesPerDay = entry.costValue - kOneUsePerDay + 1;
+            }
+        }
+        break;
+    }
+    case ItemProperty::Disguise:
+        _disguiseAppearance = entry.subtype;
+        break;
+    default:
+        break;
     }
 }
 
@@ -422,7 +741,12 @@ void Item::loadBaseItem() {
 }
 
 void Item::loadIcon() {
-    const int variation = _modelType != 0 ? _textureVariation : _modelVariation;
+    int variation = _modelType != 0 ? _textureVariation : _modelVariation;
+    if (_lightsaberConstruction) {
+        if (const auto colour = crystalColourVariation(false); colour && colour->first == _baseItem) {
+            variation = colour->second;
+        }
+    }
     // A gender-specific base item names its icon for the male model.
     const auto iconResRef = _genderSpecific
                                 ? str(boost::format("i%s_m_%03d") % _itemClass % variation)
@@ -463,7 +787,7 @@ int Item::maxDexterityBonusAdjustment() const {
     return result;
 }
 
-void Item::clone(const Item &from) {
+void Item::clone(const Item &from, ItemCopy copy) {
     // Object
     _tag = from._tag;
     _name = from._name;
@@ -494,6 +818,13 @@ void Item::clone(const Item &from) {
     _pickpocketable = true;
     _nonEquippable = from._nonEquippable;
     _newlyAcquired = from._newlyAcquired;
+    _lightsaberConstruction = from._lightsaberConstruction;
+    if (_lightsaberConstruction && copy == ItemCopy::AnotherItem) {
+        _lightsaberConstruction->identity = LightsaberConstruction::newIdentity();
+    }
+    // A record it cannot read goes only with a copy of the same item: another
+    // item made like it would be another weapon of the identity it holds.
+    _unreadableLightsaberConstruction = copy == ItemCopy::SameItem ? from._unreadableLightsaberConstruction : std::nullopt;
     // END Serializable
 
     _requiredFeats = from._requiredFeats;
@@ -858,10 +1189,23 @@ bool Item::isIdenticalTo(const Item &other) const {
            _bodyVariation == other._bodyVariation &&
            _textureVariation == other._textureVariation &&
            _tag == other._tag &&
+           _lightsaberConstruction == other._lightsaberConstruction &&
+           sameUnreadableLightsaberConstruction(other) &&
            _localizedName.id() == other._localizedName.id() &&
            _localizedName.str() == other._localizedName.str() &&
            samePropertiesOfKind(true) &&
            samePropertiesOfKind(false);
+}
+
+// An item holding a record it cannot read is identical only to a copy of
+// itself: nothing can tell what else it would be the same as.
+bool Item::sameUnreadableLightsaberConstruction(const Item &other) const {
+    const auto &own = _unreadableLightsaberConstruction;
+    const auto &others = other._unreadableLightsaberConstruction;
+    if (!own || !others) {
+        return !own && !others;
+    }
+    return own->field == others->field;
 }
 
 bool Item::mergeStackFrom(Item &other) {

@@ -3124,7 +3124,7 @@ TEST(RuntimeObjectPresentation, preview_objects_never_enter_gameplay_registry) {
     for (int i = 0; i < 5; ++i) {
         auto preview = game.newPresentationCreature("preview");
         auto previewItem = game.newPresentationItem();
-        previewItem->clone(*gameplayItem);
+        previewItem->clone(*gameplayItem, ItemCopy::SameItem);
 
         EXPECT_TRUE(preview->isPresentationOnly());
         EXPECT_TRUE(previewItem->isPresentationOnly());
