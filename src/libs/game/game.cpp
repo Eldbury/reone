@@ -1807,6 +1807,8 @@ public:
 } // namespace
 
 void Game::loadYield(int progress) {
+    // What the workers have decoded says what to ask them for next.
+    _services.resource.models.poll();
     if (!_transitionInProgress || _inLoadFrame || _screen != Screen::Loading) {
         return;
     }
@@ -2645,6 +2647,10 @@ bool Game::loadPreparedModule(
                 _services.resource.textures.discardUnclaimed();
                 if (auto prefetch = _services.resource.textures.describePrefetch(); !prefetch.empty()) {
                     debug(LogChannel::Global, "Textures since start: %s", prefetch);
+                }
+                _services.resource.models.discardUnclaimed();
+                if (auto prefetch = _services.resource.models.describePrefetch(); !prefetch.empty()) {
+                    debug(LogChannel::Global, "Models since start: %s", prefetch);
                 }
 
                 if (_loadScreen) {
