@@ -19,6 +19,7 @@
 
 #include "reone/graphics/format/mdlmdxreader.h"
 #include "reone/graphics/model.h"
+#include "reone/graphics/modelnode.h"
 #include "reone/resource/provider/textures.h"
 #include "reone/resource/resources.h"
 #include "reone/system/exception/validation.h"
@@ -49,6 +50,24 @@ const Models::ModelCache::Entry &Models::entry(const std::string &resRef) {
     });
 }
 
+// The textures a model's meshes name, each with the use it is drawn for.
+static void collectTextures(const ModelNode &node, std::vector<std::pair<std::string, TextureUsage>> &textures) {
+    if (auto mesh = node.mesh()) {
+        if (!mesh->diffuseMap.empty()) {
+            textures.emplace_back(mesh->diffuseMap, TextureUsage::MainTex);
+        }
+        if (!mesh->lightmap.empty()) {
+            textures.emplace_back(mesh->lightmap, TextureUsage::Lightmap);
+        }
+        if (!mesh->bumpmap.empty()) {
+            textures.emplace_back(mesh->bumpmap, TextureUsage::BumpMap);
+        }
+    }
+    for (const auto &child : node.children()) {
+        collectTextures(*child, textures);
+    }
+}
+
 std::shared_ptr<Model> Models::doGet(const std::string &resRef, ResourceReads &reads) {
     debug(LogChannel::Graphics, "Load model %s", resRef);
 
@@ -70,6 +89,12 @@ std::shared_ptr<Model> Models::doGet(const std::string &resRef, ResourceReads &r
                 model->setSuperModel(superModel.value);
             }
             model->init();
+            // Whatever shows the model asks for its textures next.
+            if (auto root = model->rootNode()) {
+                std::vector<std::pair<std::string, TextureUsage>> textures;
+                collectTextures(*root, textures);
+                _textures.prefetch(textures);
+            }
         } catch (const ValidationException &e) {
             error(str(boost::format("Error loading model %s: %s") % resRef % std::string(e.what())), LogChannel::Graphics);
         }

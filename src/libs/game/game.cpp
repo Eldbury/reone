@@ -2627,6 +2627,10 @@ bool Game::loadPreparedModule(
                 info(LogChannel::Global, "Module '%s' loaded in %d ms", name, toMillis(std::chrono::steady_clock::now() - loadStart));
                 debug(LogChannel::Global, "Module '%s' showed %d frames while loading, the longest gap %d ms",
                       name, _loadFrames, toMillis(_longestLoadGap));
+                _services.resource.textures.discardUnclaimed();
+                if (auto prefetch = _services.resource.textures.describePrefetch(); !prefetch.empty()) {
+                    debug(LogChannel::Global, "Textures since start: %s", prefetch);
+                }
 
                 if (_loadScreen) {
                     _loadScreen->setProgress(100);
