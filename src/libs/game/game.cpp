@@ -2635,6 +2635,10 @@ bool Game::loadPreparedModule(
                 endPhase("party and saved state");
 
                 info(LogChannel::Global, "Module '%s' loaded in %d ms", name, toMillis(std::chrono::steady_clock::now() - loadStart));
+                _services.resource.textures.discardUnclaimed();
+                if (auto prefetch = _services.resource.textures.describePrefetch(); !prefetch.empty()) {
+                    debug(LogChannel::Loading, "Textures since start: %s", prefetch);
+                }
 
                 if (_loadScreen) {
                     _loadScreen->setProgress(100);

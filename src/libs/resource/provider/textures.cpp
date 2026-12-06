@@ -38,10 +38,35 @@ namespace reone {
 
 namespace resource {
 
+// What a texture decoded ahead holds in pixels, for the bound on how much
+// may wait to be taken.
+static std::size_t pixelBytes(const Texture &texture) {
+    std::size_t bytes = 0;
+    for (const auto &layer : texture.layers()) {
+        if (layer.pixels) {
+            bytes += layer.pixels->size();
+        }
+        for (const auto &mip : layer.mips) {
+            if (mip) {
+                bytes += mip->size();
+            }
+        }
+    }
+    return bytes;
+}
+
+Textures::Textures(GraphicsOptions &options, IResources &resources, IJobService *jobs) :
+    _options(options),
+    _resources(resources),
+    _prepared(jobs, "texture", pixelBytes) {
+}
+
 void Textures::init() {
 }
 
 void Textures::clear() {
+    _prepared.cancel();
+    _detached.reset();
     _cache.clear();
 }
 
@@ -49,6 +74,7 @@ std::shared_ptr<Texture> Textures::get(const std::string &resRef, TextureUsage u
     if (resRef.empty()) {
         return nullptr;
     }
+    releaseOutdated();
     const auto lcResRef = boost::to_lower_copy(resRef);
     return _cache.get({lcResRef, usage}, [this, &lcResRef, usage](ResourceReads &reads) {
         return doGet(lcResRef, usage, reads);
@@ -119,16 +145,22 @@ static void warnUnreadable(const std::string &resRef, const std::string &reason)
     warn("Texture " + reason + ": " + resRef, LogChannel::Graphics);
 }
 
-// Whether a texture's reader read it; when it could not, the log says why.
+// Whether a texture's reader read it; when it could not, the log says why,
+// unless the texture is being decoded ahead: then nothing has asked for it
+// yet, and it is read again, and reported, when something does.
 template <class Reader>
-static bool loadReader(Reader &reader, const std::string &resRef) {
+static bool loadReader(Reader &reader, const std::string &resRef, bool ahead) {
     try {
         reader.load();
     } catch (const EndOfStreamException &) {
-        warnUnreadable(resRef, "cut off");
+        if (!ahead) {
+            warnUnreadable(resRef, "cut off");
+        }
         return false;
     } catch (const ValidationException &e) {
-        warnUnreadable(resRef, std::string("unreadable (") + e.what() + ")");
+        if (!ahead) {
+            warnUnreadable(resRef, std::string("unreadable (") + e.what() + ")");
+        }
         return false;
     }
     return true;
@@ -138,7 +170,7 @@ static bool loadReader(Reader &reader, const std::string &resRef) {
 // without one, of the TXI in its TPC; none without a TGA, or for one that
 // cannot be read.
 static std::shared_ptr<Texture> readTga(IResources &resources, const std::string &resRef, TextureUsage usage,
-                                        std::optional<Texture::Features> features, ResourceReads &reads) {
+                                        std::optional<Texture::Features> features, ResourceReads &reads, bool ahead) {
     auto tgaRes = reads.find(resources, ResourceId(resRef, ResType::Tga));
     if (!tgaRes) {
         return nullptr;
@@ -151,7 +183,7 @@ static std::shared_ptr<Texture> readTga(IResources &resources, const std::string
     auto tga = MemoryInputStream(tgaRes->data);
     const bool cube = features && features->cube;
     auto tgaReader = TgaReader(tga, resRef, usage, cube, cube ? glm::ivec2(features->numX, features->numY) : glm::ivec2(1));
-    if (!loadReader(tgaReader, resRef)) {
+    if (!loadReader(tgaReader, resRef, ahead)) {
         return nullptr;
     }
     auto texture = tgaReader.texture();
@@ -170,14 +202,14 @@ static std::shared_ptr<Texture> readTga(IResources &resources, const std::string
 // A TPC read as a texture, with the features of the TXI found for it in place
 // of its own; none without a TPC, or for one that cannot be read.
 static std::shared_ptr<Texture> readTpc(IResources &resources, const std::string &resRef, TextureUsage usage,
-                                        const std::optional<Texture::Features> &features, ResourceReads &reads) {
+                                        const std::optional<Texture::Features> &features, ResourceReads &reads, bool ahead) {
     auto tpcRes = reads.find(resources, ResourceId(resRef, ResType::Tpc));
     if (!tpcRes) {
         return nullptr;
     }
     auto tpc = MemoryInputStream(tpcRes->data);
     auto tpcReader = TpcReader(tpc, resRef, usage, features ? std::make_optional(features->cube) : std::nullopt);
-    if (!loadReader(tpcReader, resRef)) {
+    if (!loadReader(tpcReader, resRef, ahead)) {
         return nullptr;
     }
     auto texture = tpcReader.texture();
@@ -197,13 +229,17 @@ static bool isDrawnAsOneImage(TextureUsage usage, const Texture &texture) {
            (usage == TextureUsage::BumpMap && !texture.isGrayscale());
 }
 
-std::shared_ptr<Texture> Textures::doGet(const std::string &resRef, TextureUsage usage, ResourceReads &reads) {
+// A texture read and decoded, all but given to the device. It touches
+// nothing but the list it reads through, so it runs on any thread. Decoded
+// ahead, it says nothing of a texture that is missing or cannot be read.
+static std::shared_ptr<Texture> decode(IResources &resources, const std::string &resRef, TextureUsage usage,
+                                       float anisotropy, ResourceReads &reads, bool ahead) {
     std::optional<Texture::Features> features;
-    const auto tgaSource = reads.locate(_resources, ResourceId(resRef, ResType::Tga));
-    const auto tpcSource = reads.locate(_resources, ResourceId(resRef, ResType::Tpc));
+    const auto tgaSource = reads.locate(resources, ResourceId(resRef, ResType::Tga));
+    const auto tpcSource = reads.locate(resources, ResourceId(resRef, ResType::Tpc));
     const bool tgaFirst = takesTga(tgaSource, tpcSource);
 
-    auto txiRes = reads.find(_resources, ResourceId(resRef, ResType::Txi));
+    auto txiRes = reads.find(resources, ResourceId(resRef, ResType::Txi));
     if (txiRes) {
         auto txi = MemoryInputStream(txiRes->data);
         auto txiReader = TxiReader();
@@ -220,14 +256,14 @@ std::shared_ptr<Texture> Textures::doGet(const std::string &resRef, TextureUsage
     // do with a damaged texture file has not been observed.
     std::shared_ptr<Texture> texture;
     if (tgaFirst) {
-        texture = readTga(_resources, resRef, usage, features, reads);
+        texture = readTga(resources, resRef, usage, features, reads, ahead);
         if (!texture) {
-            texture = readTpc(_resources, resRef, usage, features, reads);
+            texture = readTpc(resources, resRef, usage, features, reads, ahead);
         }
     } else {
-        texture = readTpc(_resources, resRef, usage, features, reads);
+        texture = readTpc(resources, resRef, usage, features, reads, ahead);
         if (!texture) {
-            texture = readTga(_resources, resRef, usage, features, reads);
+            texture = readTga(resources, resRef, usage, features, reads, ahead);
         }
     }
 
@@ -249,14 +285,88 @@ std::shared_ptr<Texture> Textures::doGet(const std::string &resRef, TextureUsage
         if (usage == TextureUsage::BumpMap && texture->is2D() && texture->isGrayscale()) {
             texture->setType(TextureType::TwoDimArray);
         }
-        float anisotropy = std::max(1.0f, exp2f(_options.anisotropicFiltering));
         texture->setAnisotropy(anisotropy);
-        texture->init();
-    } else if (!tgaSource && !tpcSource) {
+    } else if (!ahead && !tgaSource && !tpcSource) {
         warn("Texture not found: " + resRef, LogChannel::Graphics);
     }
 
     return texture;
+}
+
+std::shared_ptr<Texture> Textures::doGet(const std::string &resRef, TextureUsage usage, ResourceReads &reads) {
+    std::shared_ptr<Texture> texture;
+    // One decoded ahead is used if what it was read from still answers;
+    // otherwise it is decoded here, as it always was. So is one that gave
+    // no texture ahead, which is how the log comes to say why.
+    auto prepared = _prepared.take({resRef, usage});
+    if (prepared && prepared->payload) {
+        reads = std::move(prepared->reads);
+        texture = std::move(prepared->payload);
+    } else {
+        float anisotropy = std::max(1.0f, exp2f(_options.anisotropicFiltering));
+        texture = decode(_resources, resRef, usage, anisotropy, reads, false);
+    }
+    if (texture) {
+        texture->init();
+    }
+    if (_detached && _prepared.held() == 0) {
+        _detached.reset();
+    }
+    return texture;
+}
+
+std::string Textures::describePrefetch() const {
+    if (!_prepared.enabled()) {
+        return "";
+    }
+    const auto &stats = _prepared.stats();
+    return str(boost::format("%d decoded ahead and used (%d waited for), %d asked for again, %d refused, %d out of date, %d failed, %d cancelled, %d not wanted") %
+               stats.taken % stats.waited % stats.coalesced % stats.refused % stats.stale % stats.failed % stats.cancelled % stats.unclaimed);
+}
+
+void Textures::discardUnclaimed() {
+    _prepared.discardUnclaimed();
+    _detached.reset();
+}
+
+// What is decoded ahead reads through a list that keeps its sources open.
+// Once the sources here have changed, that list may be holding one that was
+// retired, so it is let go with whatever was read through it and not yet
+// taken; those textures are decoded here when they are asked for.
+void Textures::releaseOutdated() {
+    if (_detached && _resources.generation() != _detachedGeneration) {
+        discardUnclaimed();
+    }
+}
+
+void Textures::prefetch(const std::vector<std::pair<std::string, TextureUsage>> &textures) {
+    if (!_prepared.enabled()) {
+        return;
+    }
+    releaseOutdated();
+    using PreparedTexture = PreparedAssets<Key, Texture, boost::hash<Key>>::Prepared;
+    float anisotropy = std::max(1.0f, exp2f(_options.anisotropicFiltering));
+    for (const auto &wanted : textures) {
+        if (wanted.first.empty()) {
+            continue;
+        }
+        Key key {boost::to_lower_copy(wanted.first), wanted.second};
+        if (_cache.holds(key) || _prepared.holds(key)) {
+            continue;
+        }
+        // The workers read through a list of their own, as the sources stand
+        // now. It is shared by every texture asked for until they change.
+        if (!_detached) {
+            _detached = _resources.detached({});
+            _detachedGeneration = _resources.generation();
+        }
+        _prepared.request(key, JobPriority::Transition, 0,
+                          [resources = _detached, key, anisotropy](const JobContext &) {
+                              PreparedTexture prepared;
+                              prepared.payload = decode(*resources, key.first, key.second, anisotropy, prepared.reads, true);
+                              return prepared;
+                          });
+    }
 }
 
 } // namespace resource
