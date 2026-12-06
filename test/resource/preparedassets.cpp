@@ -294,3 +294,27 @@ TEST(PreparedAssets, cancel_returns_only_once_no_worker_is_preparing_anything) {
     EXPECT_TRUE(finished);
     EXPECT_EQ(0u, assets.held());
 }
+
+TEST(PreparedAssets, shows_each_finished_asset_once_while_it_stays_held) {
+    JobService jobs;
+    Assets assets(&jobs, "text");
+    ASSERT_TRUE(assets.request("a", JobPriority::Transition, 0, fixedText("leads to b")));
+    ASSERT_TRUE(assets.request("failed", JobPriority::Transition, 0, [](const JobContext &) -> Assets::Prepared {
+        throw std::runtime_error("cannot be decoded");
+    }));
+    while (jobs.stats().done + jobs.stats().failed < 2) {
+        std::this_thread::yield();
+    }
+    std::vector<std::string> seen;
+    auto see = [&seen](const std::string &key, const std::string &payload) {
+        seen.push_back(key + ": " + payload);
+    };
+
+    assets.eachNewlyReady(see);
+    assets.eachNewlyReady(see);
+
+    // Only the one that gave a payload, and only the first time.
+    EXPECT_EQ((std::vector<std::string> {"a: leads to b"}), seen);
+    EXPECT_TRUE(assets.holds("a"));
+    ASSERT_TRUE(assets.take("a"));
+}

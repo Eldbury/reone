@@ -1806,6 +1806,8 @@ public:
 } // namespace
 
 void Game::loadYield() {
+    // What the workers have decoded says what to ask them for next.
+    _services.resource.models.poll();
     if (std::chrono::steady_clock::now() - _lastLoadFrame < kLoadFrameInterval) {
         return;
     }
@@ -2638,6 +2640,10 @@ bool Game::loadPreparedModule(
                 _services.resource.textures.discardUnclaimed();
                 if (auto prefetch = _services.resource.textures.describePrefetch(); !prefetch.empty()) {
                     debug(LogChannel::Loading, "Textures since start: %s", prefetch);
+                }
+                _services.resource.models.discardUnclaimed();
+                if (auto prefetch = _services.resource.models.describePrefetch(); !prefetch.empty()) {
+                    debug(LogChannel::Loading, "Models since start: %s", prefetch);
                 }
 
                 if (_loadScreen) {

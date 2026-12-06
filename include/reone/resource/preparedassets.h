@@ -136,7 +136,7 @@ public:
             return false;
         }
         ++_stats.requested;
-        _held.emplace(key, Held {std::move(job), priority, std::nullopt});
+        _held.emplace(key, Held {std::move(job), priority, std::nullopt, false});
         return true;
     }
 
@@ -178,6 +178,26 @@ public:
         }
         ++_stats.taken;
         return prepared;
+    }
+
+    /**
+     * Calls seen(key, payload) once for each asset a worker has finished
+     * since the last call, while it stays held. For what one asset leads to:
+     * the owner asks for that next without waiting to take the first. The
+     * callback must not ask this holder for anything.
+     */
+    template <class Seen>
+    void eachNewlyReady(Seen seen) {
+        for (auto &held : _held) {
+            auto &entry = held.second;
+            if (entry.seen || !entry.job->finished()) {
+                continue;
+            }
+            entry.seen = true;
+            if (entry.job->state() == JobState::Done && entry.job->value().payload) {
+                seen(held.first, *entry.job->value().payload);
+            }
+        }
     }
 
     /** Lets go of everything held that nobody came for. */
@@ -240,6 +260,7 @@ private:
         std::shared_ptr<JobOf<Prepared>> job;
         JobPriority priority;
         std::optional<std::size_t> bytes;
+        bool seen {false};
     };
 
     IJobService *_jobs;
