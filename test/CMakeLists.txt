@@ -160,6 +160,7 @@ set(TESTS_SOURCES
     ${TESTS_SOURCE_DIR}/resource/moduleloading.cpp
     ${TESTS_SOURCE_DIR}/resource/modulemount.cpp
     ${TESTS_SOURCE_DIR}/resource/modulepolicy.cpp
+    ${TESTS_SOURCE_DIR}/resource/preparedassets.cpp
     ${TESTS_SOURCE_DIR}/resource/replacements.cpp
     ${TESTS_SOURCE_DIR}/resource/format/2dareader.cpp
     ${TESTS_SOURCE_DIR}/resource/format/2dawriter.cpp

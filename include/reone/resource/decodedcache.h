@@ -57,12 +57,12 @@ public:
             lookup.resource = resources.find(id);
         } catch (const ResourceReadException &e) {
             error(e.what(), LogChannel::Resources);
-            _reads.push_back(Read {&resources, id, e.source()});
+            _reads.push_back(Read {resources.anchor(), id, e.source()});
             lookup.unreadable = true;
             return lookup;
         }
         auto &resource = lookup.resource;
-        _reads.push_back(Read {&resources, id, resource ? std::make_optional(resource->source) : std::nullopt});
+        _reads.push_back(Read {resources.anchor(), id, resource ? std::make_optional(resource->source) : std::nullopt});
         if (Logger::instance.isEnabled(LogChannel::Resources, LogSeverity::Debug)) {
             debug("Read " + id.string() + ": " + (resource ? describe(resource->source) : std::string("not found")), LogChannel::Resources);
         }
@@ -80,7 +80,7 @@ public:
     /// Record which source would answer id, without reading the resource.
     std::optional<ResourceSourceRef> locate(IResources &resources, const ResourceId &id) {
         auto source = resources.locate(id);
-        _reads.push_back(Read {&resources, id, source});
+        _reads.push_back(Read {resources.anchor(), id, source});
         if (Logger::instance.isEnabled(LogChannel::Resources, LogSeverity::Debug)) {
             debug("Located " + id.string() + ": " + (source ? describe(*source) : std::string("not found")), LogChannel::Resources);
         }
@@ -92,24 +92,31 @@ public:
         _reads.insert(_reads.end(), other._reads.begin(), other._reads.end());
     }
 
-    /// Whether every lookup would still be answered by the source that answered it.
+    /// Whether every lookup would still be answered by the source that
+    /// answered it. A lookup through a list that is gone would not be. For
+    /// the thread that owns the lists.
     bool current() const {
         return std::all_of(_reads.begin(), _reads.end(), [](const Read &read) {
-            return read.resources->locate(read.id) == read.source;
+            return read.list->list && read.list->list->locate(read.id) == read.source;
         });
     }
 
-    /// Call visit with the resources of every lookup, repeats included.
+    /// Call visit with the list of every lookup, repeats included.
     template <class Visit>
-    void visitResources(Visit visit) const {
+    void visitLists(Visit visit) const {
         for (const auto &read : _reads) {
-            visit(*read.resources);
+            visit(read.list);
         }
     }
 
+    bool empty() const { return _reads.empty(); }
+
 private:
+    // The list is kept by its anchor, never by pointer: the lookups may be
+    // recorded on one thread through a detached list and judged on another
+    // against the list it was taken from, and may outlive both.
     struct Read {
-        IResources *resources;
+        std::shared_ptr<const ResourceListAnchor> list;
         ResourceId id;
         std::optional<ResourceSourceRef> source;
     };
@@ -163,9 +170,15 @@ public:
         return _entries.emplace(key, std::move(entry)).first->second;
     }
 
+    /** Whether there is a current entry under key. */
+    bool holds(const Key &key) {
+        dropStale();
+        return _entries.find(key) != _entries.end();
+    }
+
 private:
     struct Watched {
-        const IResources *resources;
+        std::shared_ptr<const ResourceListAnchor> list;
         std::uint64_t generation;
     };
 
@@ -174,12 +187,19 @@ private:
 
     void dropStale() {
         bool changed = false;
-        for (auto &watched : _watched) {
-            auto generation = watched.resources->generation();
-            if (generation != watched.generation) {
-                watched.generation = generation;
+        for (auto it = _watched.begin(); it != _watched.end();) {
+            // A list that is gone answers nothing any more.
+            if (!it->list->list) {
+                it = _watched.erase(it);
+                changed = true;
+                continue;
+            }
+            auto generation = it->list->list->generation();
+            if (generation != it->generation) {
+                it->generation = generation;
                 changed = true;
             }
+            ++it;
         }
         if (!changed) {
             return;
@@ -194,12 +214,12 @@ private:
     }
 
     void watch(const ResourceReads &reads) {
-        reads.visitResources([this](const IResources &resources) {
-            auto known = std::any_of(_watched.begin(), _watched.end(), [&resources](const Watched &watched) {
-                return watched.resources == &resources;
+        reads.visitLists([this](const std::shared_ptr<const ResourceListAnchor> &list) {
+            auto known = std::any_of(_watched.begin(), _watched.end(), [&list](const Watched &watched) {
+                return watched.list == list;
             });
-            if (!known) {
-                _watched.push_back(Watched {&resources, resources.generation()});
+            if (!known && list->list) {
+                _watched.push_back(Watched {list, list->list->generation()});
             }
         });
     }

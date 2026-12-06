@@ -78,7 +78,9 @@ Resource ReplacementResources::get(const ResourceId &id) {
 // A detached list reads the replacements as they stood when it was taken: one
 // set or removed in the game afterwards does not reach it.
 std::unique_ptr<IResources> ReplacementResources::detached(const std::set<ResourceOwner> &excludedOwners) const {
-    return std::make_unique<ReplacementResources>(_backend->detached(excludedOwners), _replacements.snapshot());
+    auto copy = std::make_unique<ReplacementResources>(_backend->detached(excludedOwners), _replacements.snapshot());
+    copy->speakFor(anchor());
+    return copy;
 }
 
 std::optional<Resource> ReplacementResources::find(const ResourceId &id) {

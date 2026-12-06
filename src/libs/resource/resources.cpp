@@ -167,6 +167,7 @@ std::optional<Resource> Resources::find(const ResourceId &id) {
 std::unique_ptr<IResources> Resources::detached(const std::set<ResourceOwner> &excludedOwners) const {
     auto copy = std::make_unique<Resources>();
     copy->_containers = _containers.detached(excludedOwners);
+    copy->speakFor(anchor());
     return copy;
 }
 
