@@ -102,8 +102,12 @@ private:
     bool _relativeMouseMode {false};
     /** The mouse buttons pressed over a black bar, by bit, whose releases are not passed on. */
     uint32_t _barPresses {0};
+    bool _inLoadFrame {false};
+    bool _quitDuringLoad {false};
+    bool _exitQueryAfterLoad {false};
 
     void processEvents(bool &quit);
+    bool showLoadFrame();
     void initAutomationCommands();
     void processScriptedCommands(bool &quit);
     void captureIfRequested(bool &quit);

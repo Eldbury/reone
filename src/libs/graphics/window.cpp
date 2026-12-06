@@ -185,9 +185,10 @@ bool Window::handleKeyDownEvent(const SDL_KeyboardEvent &event) {
 }
 
 // V-Sync follows the option as the options pages change it.
-void Window::swap() {
-    if (_vsync != _options.vsync) {
-        _vsync = _options.vsync;
+void Window::swap(bool wait) {
+    const bool vsync = _options.vsync && wait;
+    if (_vsync != vsync) {
+        _vsync = vsync;
         SDL_GL_SetSwapInterval(_vsync ? 1 : 0);
     }
     SDL_GL_SwapWindow(_window);

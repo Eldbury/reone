@@ -1774,6 +1774,70 @@ void Game::render() {
     renderGamma();
 }
 
+void Game::renderLoadFrame() {
+    if (_movie) {
+        _movie->render();
+    } else {
+        renderGUI();
+    }
+    renderGamma();
+}
+
+// How often a frame is shown during a load. Work between two yields that
+// runs longer than this is shown late; it is never interrupted. 33 ms, about
+// thirty frames a second, is a choice: often enough for the loading screen to
+// move and for input to be taken, and seldom enough that drawing costs the
+// load little.
+static constexpr std::chrono::milliseconds kLoadFrameInterval {33};
+
+namespace {
+
+// The application is quitting; the load under way is given up.
+class LoadAbandonedException : public std::runtime_error {
+public:
+    LoadAbandonedException() :
+        std::runtime_error("the application is quitting") {
+    }
+};
+
+} // namespace
+
+void Game::loadYield(int progress) {
+    if (!_transitionInProgress || _inLoadFrame || _screen != Screen::Loading) {
+        return;
+    }
+    if (progress >= 0 && _loadScreen) {
+        _loadScreen->setProgress(progress);
+    }
+    if (std::chrono::steady_clock::now() - _lastLoadFrame < kLoadFrameInterval) {
+        return;
+    }
+    presentLoadFrame();
+}
+
+void Game::presentLoadFrame() {
+    if (!_loadFramePump || _inLoadFrame) {
+        return;
+    }
+    const auto before = std::chrono::steady_clock::now();
+    if (_loadFrames > 0) {
+        _longestLoadGap = std::max(_longestLoadGap, before - _lastLoadFrame);
+    }
+    _inLoadFrame = true;
+    struct FrameGuard {
+        bool &value;
+        ~FrameGuard() { value = false; }
+    } frameGuard {_inLoadFrame};
+    const bool carryOn = _loadFramePump();
+    ++_loadFrames;
+    // Counted from the end of the frame, so drawing it is not part of the
+    // interval and a slow frame cannot crowd out the load.
+    _lastLoadFrame = std::chrono::steady_clock::now();
+    if (!carryOn) {
+        throw LoadAbandonedException();
+    }
+}
+
 // The finished frame is drawn over itself with each colour channel raised to
 // the gamma, unless that leaves it unchanged.
 void Game::renderGamma() {
@@ -2301,6 +2365,8 @@ bool Game::loadPreparedModule(
         phaseStart = now;
     };
     _transitionInProgress = true;
+    _loadFrames = 0;
+    _longestLoadGap = {};
     struct TransitionGuard {
         bool &value;
         ~TransitionGuard() { value = false; }
@@ -2439,6 +2505,7 @@ bool Game::loadPreparedModule(
                     _loadScreen->setProgress(50);
                 }
                 render();
+                presentLoadFrame();
 
                 _services.scene.graphs.get(kSceneMain).clear();
                 // A module starts with no conversation under way or asked for.
@@ -2558,11 +2625,14 @@ bool Game::loadPreparedModule(
                 endPhase("party and saved state");
 
                 info(LogChannel::Global, "Module '%s' loaded in %d ms", name, toMillis(std::chrono::steady_clock::now() - loadStart));
+                debug(LogChannel::Global, "Module '%s' showed %d frames while loading, the longest gap %d ms",
+                      name, _loadFrames, toMillis(_longestLoadGap));
 
                 if (_loadScreen) {
                     _loadScreen->setProgress(100);
                 }
                 render();
+                presentLoadFrame();
 
                 // The area's music replaces any menu music. It starts on arrival.
                 playMusic("");
@@ -6939,6 +7009,8 @@ void Game::withLoadingScreen(const std::string &moduleName, const std::function<
     applySoundMode();
     render();
     startLoadMusic();
+    // The screen is up before the work starts.
+    presentLoadFrame();
     block();
     // KotOR's loading screen takes its music with it; TSL's plays on until
     // the area's sounds start. The transition list is cleared at the load's

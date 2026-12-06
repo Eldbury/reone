@@ -51,8 +51,12 @@ public:
     bool isAssociatedWith(const SDL_Event &event) const;
     bool handle(const SDL_Event &event);
 
-    /** Present the frame, waiting for the display's refresh while the V-Sync option is on. */
-    void swap();
+    /**
+     * Present the frame, waiting for the display's refresh while the V-Sync
+     * option is on. A frame presented with wait off is shown at once whatever
+     * the option says: a loading frame, whose wait would be added to the load.
+     */
+    void swap(bool wait = true);
 
     /**
      * Turns on or off the text the system translates the keys into: on, the
