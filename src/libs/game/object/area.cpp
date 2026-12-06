@@ -248,6 +248,86 @@ void Area::init() {
     _objectsByType.insert(std::make_pair(ObjectType::Sound, ObjectList()));
 }
 
+// A cell of a row that may not be there, without the warning a row out of
+// range earns when something is drawn from it.
+static std::string cellAhead(const std::shared_ptr<TwoDA> &table, uint32_t row, const std::string &column) {
+    if (!table || row >= static_cast<uint32_t>(table->getRowCount())) {
+        return "";
+    }
+    return boost::to_lower_copy(table->getString(static_cast<int>(row), column));
+}
+
+// What an entry of an area's object list says, or its template where the
+// entry leaves it out.
+static uint32_t fieldAhead(IGffs &gffs, const Gff &entry, ResType templateType, const std::string &field) {
+    if (entry.has(field)) {
+        return entry.getUint(field);
+    }
+    std::string templateResRef;
+    if (!entry.readResRef(templateResRef, "TemplateResRef") || templateResRef.empty()) {
+        return 0;
+    }
+    auto blueprint = gffs.get(templateResRef, templateType);
+    return blueprint ? blueprint->getUint(field) : 0;
+}
+
+// The models an area is about to be built from, asked for before the first
+// of them is needed, so that they are read and decoded while the area's
+// thread builds what comes before them. Only a guess at what will be asked
+// for: a model named here and never used is let go, and one not named is
+// read when it is asked for, as it always was.
+static void requestModelsAhead(ServicesView &services, const std::string &areaName, const Gff &git) {
+    std::vector<std::string> models;
+    if (auto layout = services.resource.layouts.get(areaName)) {
+        for (const auto &room : layout->rooms) {
+            models.push_back(room.name);
+        }
+    }
+
+    auto &gffs = services.resource.gffs;
+    auto &twoDas = services.resource.twoDas;
+    std::vector<std::pair<std::string, TextureUsage>> textures;
+
+    auto appearances = twoDas.get("appearance");
+    auto heads = twoDas.get("heads");
+    for (const auto &creature : git.getList("Creature List")) {
+        const auto row = fieldAhead(gffs, *creature, ResType::Utc, "Appearance_Type");
+        if (cellAhead(appearances, row, "modeltype") == "b") {
+            // What it wears picks the body, and is not known yet. Every
+            // body of an appearance is built on the same supermodel, so the
+            // unclothed one brings that in.
+            models.push_back(cellAhead(appearances, row, "modela"));
+            const auto head = cellAhead(appearances, row, "normalhead");
+            if (!head.empty()) {
+                models.push_back(cellAhead(heads, static_cast<uint32_t>(std::atoi(head.c_str())), "head"));
+            }
+        } else {
+            models.push_back(cellAhead(appearances, row, "race"));
+            textures.emplace_back(cellAhead(appearances, row, "racetex"), TextureUsage::MainTex);
+        }
+    }
+
+    auto doorTypes = twoDas.get("doortypes");
+    auto genericDoors = twoDas.get("genericdoors");
+    for (const auto &door : git.getList("Door List")) {
+        // Only the low byte of the appearance names the door's look.
+        const auto appearance = fieldAhead(gffs, *door, ResType::Utd, "Appearance") & 0xff;
+        if (appearance != 0) {
+            models.push_back(cellAhead(doorTypes, appearance, "model"));
+        } else {
+            models.push_back(cellAhead(genericDoors, fieldAhead(gffs, *door, ResType::Utd, "GenericType"), "modelname"));
+        }
+    }
+
+    auto placeables = twoDas.get("placeables");
+    for (const auto &placeable : git.getList("Placeable List")) {
+        models.push_back(cellAhead(placeables, fieldAhead(gffs, *placeable, ResType::Utp, "Appearance"), "modelname"));
+    }
+
+    services.resource.models.prefetch(models);
+    services.resource.textures.prefetch(textures);
+}
+
 void Area::load(
     std::string name,
     const Gff &are,
@@ -283,6 +363,7 @@ void Area::load(
     loadARE(areParsed);
     loadMap(are);
     loadPartSounds(are);
+    requestModelsAhead(_services, _name, git);
     loadLYT();
     _game.loadYield(70);
     attachPartSounds();

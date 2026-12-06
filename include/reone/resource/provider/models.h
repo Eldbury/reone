@@ -18,6 +18,7 @@
 #pragma once
 
 #include "../decodedcache.h"
+#include "../preparedassets.h"
 #include "../types.h"
 
 namespace reone {
@@ -29,6 +30,8 @@ class Model;
 
 } // namespace graphics
 
+class IJobService;
+
 namespace resource {
 
 class Textures;
@@ -39,21 +42,53 @@ public:
     }
 
     virtual std::shared_ptr<graphics::Model> get(const std::string &resRef) = 0;
+
+    /**
+     * Says these models are about to be asked for, so they can be read and
+     * decoded ahead. Changes nothing get() returns.
+     */
+    virtual void prefetch(const std::vector<std::string> &resRefs) {
+    }
+
+    /**
+     * Asks ahead for what the models decoded since the last call lead to:
+     * their textures and the models they are built on. Cheap when there is
+     * nothing new.
+     */
+    virtual void poll() {
+    }
+
+    /** Lets go of what was decoded ahead and never asked for. */
+    virtual void discardUnclaimed() {
+    }
+
+    /** What decoding ahead has done so far, for the log; empty when it is off. */
+    virtual std::string describePrefetch() const {
+        return "";
+    }
 };
 
 class Models : public IModels, boost::noncopyable {
 public:
+    /** Without a job service every model is read when it is asked for. */
     Models(Textures &textures,
            IResources &resources,
-           graphics::IStatistic &statistic) :
+           graphics::IStatistic &statistic,
+           IJobService *jobs = nullptr) :
         _textures(textures),
         _resources(resources),
-        _statistic(statistic) {
+        _statistic(statistic),
+        _prepared(jobs, "model") {
     }
 
     void clear();
 
     std::shared_ptr<graphics::Model> get(const std::string &resRef) override;
+
+    void prefetch(const std::vector<std::string> &resRefs) override;
+    void poll() override;
+    void discardUnclaimed() override;
+    std::string describePrefetch() const override;
 
 private:
     using ModelCache = DecodedCache<std::string, graphics::Model>;
@@ -63,6 +98,15 @@ private:
     graphics::IStatistic &_statistic;
 
     ModelCache _cache;
+
+    // Models read and decoded on workers, not yet given to the device, and
+    // the list the workers read them through.
+    PreparedAssets<std::string, graphics::Model> _prepared;
+    std::shared_ptr<IResources> _detached;
+    std::uint64_t _detachedGeneration {0};
+
+    void releaseOutdated();
+    void prefetchTextures(const graphics::Model &model);
 
     const ModelCache::Entry &entry(const std::string &resRef);
     std::shared_ptr<graphics::Model> doGet(const std::string &resRef, ResourceReads &reads);
