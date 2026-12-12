@@ -2469,7 +2469,9 @@ bool Game::loadPreparedModule(
     const bool partyCarriedOver = _module && !initialSaveRestore;
 
     const auto sourceScreen = _screen;
-    bool commitStarted = false;
+    // A restored save has committed before it gets here: resetGame ended the
+    // session it came from, so there is no world to go back to.
+    bool commitStarted = resourcesCommitted;
     try {
         withLoadingScreen(name, [this,
                                  &prepared,
@@ -2667,10 +2669,15 @@ bool Game::loadPreparedModule(
             }
         });
     } catch (const LoadAbandonedException &) {
-        // Only the loading screen's first frame comes before the block, so
-        // nothing has been committed.
+        // Only the loading screen's first frame comes before the block. A
+        // module load has committed nothing yet and stays where it was; a
+        // restored save is retired as after a failed load.
         info(LogChannel::Loading, "Module '%s' was given up before it started: the application is quitting", name);
-        _screen = sourceScreen;
+        if (!commitStarted) {
+            _screen = sourceScreen;
+        } else {
+            retireToMainMenu();
+        }
         return false;
     } catch (const std::exception &e) {
         error("Module load escaped its failure boundary for '" + name +
