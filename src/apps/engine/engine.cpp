@@ -328,7 +328,10 @@ int Engine::run() {
             break;
         }
         _profiler->measure(kMainThreadName, kProfilerInputTimeIndex, [this, &quit]() {
-            while (!_events.empty()) {
+            // A handler can start a load. Once the application has quit
+            // during one, what is left in the queue reaches nothing: the game
+            // it was meant for has been given up.
+            while (!_events.empty() && !_quitDuringLoad) {
                 auto event = _events.front();
                 _events.pop();
                 if (_profiler->handle(event)) {
@@ -346,7 +349,7 @@ int Engine::run() {
                 }
             }
         });
-        if (quit) {
+        if (quit || _quitDuringLoad) {
             break;
         }
         _profiler->measure(kMainThreadName, kProfilerUpdateTimeIndex, [this, &frameTime]() {
