@@ -191,6 +191,29 @@ TEST_F(ItemMenuBackingTest, refreshing_one_backing_does_not_refresh_another_back
     EXPECT_EQ(EquipmentRequestOutcome::Applied, b->equipmentResult()->outcome);
 }
 
+TEST_F(ItemMenuBackingTest, only_a_large_main_hand_weapon_takes_up_the_empty_off_hand) {
+    auto table = std::shared_ptr<TwoDA>(TwoDA::Builder()
+                                            .columns({"equipableslots", "itemclass", "weapontype", "weaponwield", "weaponsize"})
+                                            .row({"48", "w_vbroswrd", "1", "2", "3"})
+                                            .row({"16", "w_dblswrd", "1", "3", "4"})
+                                            .build());
+    EXPECT_CALL(engine.resourceModule().twoDas(), get("baseitems"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(table));
+    auto icon = std::make_shared<graphics::Texture>("icon", graphics::TextureType::TwoDim, graphics::Texture::Properties {});
+    EXPECT_CALL(engine.resourceModule().textures(), get(_, _)).Times(AnyNumber()).WillRepeatedly(Return(icon));
+    auto backing = newEquipmentMenuBacking(game, engine.services());
+    auto sword = makeItem(game, "sword", 0, 1);
+    auto doubleBlade = makeItem(game, "double_blade", 1, 1);
+
+    ASSERT_TRUE(subject->equip(InventorySlots::rightWeapon, sword));
+    EXPECT_EQ(nullptr, backing->readEquipmentOverview().offHandBlocker);
+
+    subject->takeEquippedItem(sword);
+    ASSERT_TRUE(subject->equip(InventorySlots::rightWeapon, doubleBlade));
+    EXPECT_EQ(icon, backing->readEquipmentOverview().offHandBlocker);
+}
+
 TEST_F(ItemMenuBackingTest, changed_stack_and_replaced_equipment_invalidate_selections) {
     auto item = makeItem(game, "candidate", 8, 2);
     owner->addItem(item);

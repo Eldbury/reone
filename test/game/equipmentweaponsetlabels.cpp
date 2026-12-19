@@ -108,6 +108,35 @@ TEST_F(EquipmentWeaponSetLabels, kotor_equipment_keeps_its_single_weapon_set) {
     EXPECT_EQ("+5", labelText(screen, "LBL_TOHITR"));
 }
 
+TEST_F(EquipmentWeaponSetLabels, kotor_shows_a_large_weapon_dimmed_in_the_off_hand) {
+    ScreenResources guis(options, scene, graphics, resources);
+    guis.absent = kSecondWeaponSetLabels;
+    auto weapon = std::make_shared<Texture>("weapon", TextureType::TwoDim, Texture::Properties {});
+    auto backing = weaponSets();
+    backing->equipment.equipment[InventorySlots::rightWeapon] = weapon;
+    backing->equipment.offHandBlocker = weapon;
+    auto equipment = std::make_shared<Equipment>(
+        GameID::KotOR, options, services(guis), resources.services().strings, backing, []() {});
+    equipment->init();
+
+    equipment->update();
+
+    auto offHand = guis.screens.at("equip")->findControl("LBL_INV_WEAP_L");
+    auto mainHand = guis.screens.at("equip")->findControl("LBL_INV_WEAP_R");
+    EXPECT_EQ(weapon, offHand->border().fill);
+    EXPECT_EQ(0.25f, offHand->frameAlpha());
+    EXPECT_EQ(weapon, mainHand->border().fill);
+    EXPECT_EQ(1.0f, mainHand->frameAlpha());
+
+    // The empty slot comes back at full strength once the weapon is gone.
+    backing->equipment.equipment.clear();
+    backing->equipment.offHandBlocker = nullptr;
+    equipment->update();
+
+    EXPECT_NE(weapon, offHand->border().fill);
+    EXPECT_EQ(1.0f, offHand->frameAlpha());
+}
+
 TEST_F(EquipmentWeaponSetLabels, kotor_equipment_loads_when_party_arrows_are_absent) {
     ScreenResources guis(options, scene, graphics, resources);
     // Modded K1 UI layouts (e.g. widescreen / K1CP Override/equip.gui) can omit

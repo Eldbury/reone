@@ -42,6 +42,8 @@ static constexpr int kStrRefCloseButton = 1582;
 static constexpr int kStrRefK1SelectTitle = 38154;
 static constexpr char kNoneItemTag[] = "[none]";
 static constexpr char kEquippedItemTag[] = "[equipped]";
+// How strongly KotOR shows a large weapon in the off hand it takes up.
+static constexpr float kBlockedOffHandAlpha = 0.25f;
 // KotOR shows a raised damage or attack value in green, others in blue.
 static constexpr glm::vec3 kK1RaisedValueColor {0.28f, 0.92f, 0.11f};
 static constexpr glm::vec3 kK1ValueColor {0.0f, 0.66f, 0.98f};
@@ -523,6 +525,15 @@ void Equipment::updateEquipment() {
     for (auto &[slot, label] : _lblInv) {
         auto equipped = _view.equipment.find(getInventorySlot(slot));
         label->setBorderFill(equipped == _view.equipment.end() ? getEmptySlotIcon(slot) : equipped->second);
+    }
+    // KotOR shows a large weapon in the off hand too, dimmed.
+    if (!isTSL()) {
+        auto &offHand = *_lblInv.at(Slot::WeapL);
+        const bool blocked = _view.offHandBlocker && _view.equipment.count(InventorySlots::leftWeapon) == 0;
+        if (blocked) {
+            offHand.setBorderFill(_view.offHandBlocker);
+        }
+        offHand.setBorderAlpha(blocked ? kBlockedOffHandAlpha : 1.0f);
     }
     _controls.LBL_ATKR->setTextMessage(_view.mainDamage);
     _controls.LBL_ATKL->setTextMessage(_view.offDamage);

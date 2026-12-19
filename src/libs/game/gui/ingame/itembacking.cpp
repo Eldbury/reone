@@ -466,6 +466,9 @@ public:
             attackRaised = bonus > breakdown.baseAttackBonus;
         };
         auto right = subject->getEquippedItem(InventorySlots::rightWeapon);
+        if (live(right) && !evaluateEquipmentSlotActivation(*subject, InventorySlots::leftWeapon).available) {
+            view.offHandBlocker = right->icon();
+        }
         describeHand(right, false, view.mainDamage, view.mainDamageRaised, view.mainAttack, view.mainAttackRaised);
         auto off = subject->getEquippedOffhandWeapon();
         if (off) {

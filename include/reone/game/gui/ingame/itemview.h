@@ -99,6 +99,8 @@ struct EquipmentView {
     bool canBrowseCharacters {false};
     std::vector<MenuItemView> items;
     std::unordered_map<int, std::shared_ptr<graphics::Texture>> equipment;
+    /** The main hand's large weapon, which leaves the off hand unusable, or null. */
+    std::shared_ptr<graphics::Texture> offHandBlocker;
     std::string mainDamage;
     std::string offDamage;
     std::string mainAttack;
